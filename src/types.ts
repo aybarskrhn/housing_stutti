@@ -1,0 +1,42 @@
+export type Coordinates = { lat: number; lng: number };
+export type Place = Coordinates & { name: string };
+export const COMPOSITIONS = ['Mixed', 'Women', 'Men', 'Not provided'] as const;
+export type Composition = (typeof COMPOSITIONS)[number];
+export type Listing = {
+  id: string;
+  title: string;
+  neighborhood: string;
+  address?: string;
+  location: Coordinates;
+  rent: number;
+  size: number;
+  baseRent?: number;
+  utilities?: number;
+  deposit?: number;
+  composition: Composition;
+  flatmates?: string;
+  atmosphere?: string;
+  availableFrom?: string;
+  notes?: string;
+  sourceUrl?: string;
+  favorite: boolean;
+  demo: boolean;
+};
+export const CHAINS = ['Lidl', 'Aldi', 'REWE'] as const;
+export type Chain = (typeof CHAINS)[number];
+export type GroceryStore = Place & { id: string; chain: Chain; demo: boolean };
+export type Dataset = {
+  version: 1;
+  listings: Listing[];
+  reference: Place;
+  groceryStores: GroceryStore[];
+};
+export type Sort = 'reference' | 'rent' | 'size' | 'hbf' | 'grocery';
+export type Filters = {
+  query: string;
+  maxRent: string;
+  minSize: string;
+  composition: Composition | '';
+  favoritesOnly: boolean;
+  sort: Sort;
+};

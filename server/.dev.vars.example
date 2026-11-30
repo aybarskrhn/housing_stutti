@@ -1,0 +1,3 @@
+# Copy to server/.dev.vars for local API development. Never commit the filled file.
+ORS_API_KEY=
+TRIAS_REQUESTOR_REF=

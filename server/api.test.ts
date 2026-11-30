@@ -1,0 +1,181 @@
+import { describe, expect, it, vi } from 'vitest';
+import { handleRequest } from './index';
+import { importListing, parseListingHtml, validateListingUrl } from './listings';
+import {
+  durationSeconds,
+  parseTransit,
+  routeJourney,
+  triasRequest,
+  validateRouteRequest,
+} from './routing';
+import { listingHtml, transitXml, walkingJson } from './fixtures';
+import type { RouteRequest } from '../src/services/types';
+
+const sourceUrl = 'https://flatsforfriendz.com/listing/offer/00000000-0000-4000-8000-000000000001';
+const route: RouteRequest = {
+  origin: { lat: 48.77, lng: 9.16 },
+  destination: { lat: 48.7841, lng: 9.1816 },
+  mode: 'walking',
+};
+const req = (path: string, value: unknown, origin = 'https://aybarskrhn.github.io') =>
+  new Request(`https://api.example${path}`, {
+    method: 'POST',
+    headers: { Origin: origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify(value),
+  });
+const env = { ALLOWED_ORIGINS: 'https://aybarskrhn.github.io' };
+
+describe('listing boundary', () => {
+  it('extracts monthly EUR room facts from the verified flatsforfriendz JSON-LD shape', () => {
+    const result = parseListingHtml(listingHtml, sourceUrl);
+    expect(result.fields).toMatchObject({
+      title: 'A fictional room in Stuttgart',
+      rent: 580,
+      size: 19,
+      availableFrom: '2027-01-01',
+      sourceUrl,
+    });
+    expect(result.fields).not.toHaveProperty('location');
+    expect(result.fields).not.toHaveProperty('composition');
+    expect(result.warnings.join(' ')).toContain('map');
+  });
+  it('does not mistake whole-flat size or non-monthly/non-EUR prices for room facts', () => {
+    const result = parseListingHtml(
+      listingHtml.replace('"@type":"Room"', '"@type":"Apartment"').replace('"MON"', '"DAY"'),
+      sourceUrl,
+    );
+    expect(result.fields.rent).toBeUndefined();
+    expect(result.fields.size).toBeUndefined();
+  });
+  it('rejects arbitrary destinations, credentials, non-listing paths, and lookalike domains', () => {
+    for (const url of [
+      'http://127.0.0.1/',
+      'https://flatsforfriendz.com.attacker.test/listing/offer/test',
+      'https://user:pass@flatsforfriendz.com/',
+      'https://flatsforfriendz.com:8080/',
+      'https://flatsforfriendz.com/en/explore',
+      'file:///etc/passwd',
+    ])
+      expect(() => validateListingUrl(url)).toThrow();
+    expect(() => validateListingUrl('https://www.wg-gesucht.de/room.html')).toThrow('not enabled');
+  });
+  it('validates every redirect before following it', async () => {
+    const fetcher = vi.fn(
+      async () =>
+        new Response(null, { status: 302, headers: { Location: 'http://127.0.0.1/private' } }),
+    );
+    await expect(importListing(sourceUrl, fetcher)).rejects.toThrow();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+  it('offers text import for expired or unreadable pages, without executing scripts', async () => {
+    expect(() =>
+      parseListingHtml('<script>throw new Error("must never run")</script>', sourceUrl),
+    ).toThrow('does not expose');
+    await expect(
+      importListing(
+        sourceUrl,
+        vi.fn(async () => new Response('', { status: 403 })),
+      ),
+    ).rejects.toThrow('publicly');
+  });
+});
+
+describe('routing providers', () => {
+  it('uses longitude/latitude for ORS and normalizes pedestrian route geometry', async () => {
+    const fetcher = vi.fn<typeof fetch>(async () => Response.json(walkingJson));
+    const result = await routeJourney(route, { ORS_API_KEY: 'test-secret' }, fetcher);
+    expect(JSON.parse(fetcher.mock.calls[0][1]!.body as string).coordinates[0]).toEqual([
+      9.16, 48.77,
+    ]);
+    expect(result.durationSeconds).toBe(840);
+    expect(result.geometry?.[0]).toEqual({ lat: 48.77, lng: 9.16 });
+    expect(JSON.stringify(result)).not.toContain('test-secret');
+  });
+  it('constructs TRIAS departure/arrival queries with escaped credentials', () => {
+    const xml = triasRequest(
+      { ...route, mode: 'transit', time: { kind: 'arrive', at: '2027-01-12T08:00:00Z' } },
+      'test&key',
+    );
+    expect(xml).toContain('test&amp;key');
+    expect(xml).toMatch(/<Destination>[\s\S]*<DepArrTime>2027-01-12T08:00:00Z/);
+    expect(xml.match(/<DepArrTime>/g)).toHaveLength(1);
+  });
+  it('parses namespaced transit legs, walking, transfers, and supplied realtime timestamps', () => {
+    const result = parseTransit(transitXml, { ...route, mode: 'transit' });
+    expect(result.durationSeconds).toBe(22 * 60);
+    expect(result.transfers).toBe(0);
+    expect(result.legs.map((leg) => leg.mode)).toEqual(['walk', 'transit', 'walk']);
+    expect(result.legs[1].departure).toBe('2027-01-12T08:05:00.000Z');
+    expect(result.legs[1].line).toBe('U9');
+    expect(result.geometry).toBeUndefined();
+    expect(durationSeconds('P1DT2H3M4S')).toBe(93784);
+  });
+  it('rejects invalid coordinates/timestamps, absent routes, cancelled trips, and XML entities', () => {
+    expect(() => validateRouteRequest({ ...route, origin: { lat: 91, lng: 9 } })).toThrow();
+    expect(() => validateRouteRequest({ ...route, time: { kind: 'depart', at: '12' } })).toThrow();
+    expect(() => parseTransit('<Trias/>', { ...route, mode: 'transit' })).toThrow('No public');
+    expect(() =>
+      parseTransit(
+        transitXml.replace('<trias:Trip>', '<trias:Trip><trias:Cancelled>true</trias:Cancelled>'),
+        { ...route, mode: 'transit' },
+      ),
+    ).toThrow();
+    expect(() =>
+      parseTransit('<!DOCTYPE x [<!ENTITY x SYSTEM "file:///x">]><Trias/>', route),
+    ).toThrow('unreadable');
+  });
+  it('honors arrival deadlines and reports provider limits and missing credentials clearly', async () => {
+    expect(() =>
+      parseTransit(transitXml, {
+        ...route,
+        mode: 'transit',
+        time: { kind: 'arrive', at: '2027-01-12T08:10:00Z' },
+      }),
+    ).toThrow('No public');
+    const fetcher = vi.fn(async () => new Response('', { status: 429 }));
+    await expect(routeJourney(route, {}, fetcher)).rejects.toThrow('not connected');
+    expect(fetcher).not.toHaveBeenCalled();
+    await expect(routeJourney(route, { ORS_API_KEY: 'key' }, fetcher)).rejects.toThrow('busy');
+  });
+});
+
+describe('HTTP API', () => {
+  it('serves allowed-origin requests and denies other origins before contacting a provider', async () => {
+    const fetcher = vi.fn(async () => Response.json(walkingJson));
+    const ok = await handleRequest(
+      req('/api/route', route),
+      { ...env, ORS_API_KEY: 'key' },
+      fetcher,
+    );
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get('Access-Control-Allow-Origin')).toBe('https://aybarskrhn.github.io');
+    const denied = await handleRequest(
+      req('/api/route', route, 'https://other.example'),
+      env,
+      fetcher,
+    );
+    expect(denied.status).toBe(403);
+    expect(denied.headers.get('Access-Control-Allow-Origin')).toBeNull();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+  it('enforces method, payload size, request limits, and provider setup without exposing secrets', async () => {
+    expect((await handleRequest(new Request('https://api.example/api/route'), env)).status).toBe(
+      405,
+    );
+    expect(
+      (await handleRequest(req('/api/listing-preview', { url: 'x'.repeat(20000) }), env)).status,
+    ).toBe(413);
+    const limited = await handleRequest(req('/api/route', route), {
+      ...env,
+      API_RATE_LIMIT: { limit: async () => ({ success: false }) },
+    });
+    expect(limited.status).toBe(429);
+    const missing = await handleRequest(req('/api/route', route), env);
+    expect(missing.status).toBe(503);
+    const health = await handleRequest(new Request('https://api.example/api/health'), {
+      ...env,
+      ORS_API_KEY: 'never expose this',
+    });
+    expect(await health.json()).toMatchObject({ walking: true, transit: false });
+  });
+});
