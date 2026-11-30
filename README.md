@@ -38,7 +38,7 @@ Browser tests use installed Microsoft Edge on Windows. On other platforms, insta
 
 All eight seeded rooms are fictional. Their coordinates and the sample supermarket points illustrate the layout; they are not verified rental offers or store locations. Demo labels remain visible on room details and sample grocery distances. Household descriptions are explicit sample data, never inferred from names or images.
 
-Distances on room cards and in the original comparison table use the Haversine formula and are explicitly labeled straight-line estimates. The separate journey planner uses openrouteservice pedestrian routes or MobiData BW TRIAS transit connections when configured. It never substitutes straight-line distances for travel times. Transit date/time inputs use Europe/Berlin regardless of the visitor’s device timezone. Google Maps links open separately; select your requested time there.
+Distances on room cards and in the original comparison table use the Haversine formula and are explicitly labeled straight-line estimates. The separate journey planner uses openrouteservice pedestrian routes (when `ORS_API_KEY` is configured) or Transitous public transport connections (or MobiData BW TRIAS if `TRIAS_REQUESTOR_REF` is configured). It never substitutes straight-line distances for travel times. Transit date/time inputs use Europe/Berlin regardless of the visitor’s device timezone. Google Maps links open separately; select your requested time there.
 
 Monthly total rent is displayed as supplied; base rent, utilities, and deposit are separate optional fields and are not added again. Missing optional information is shown as “Not provided.”
 

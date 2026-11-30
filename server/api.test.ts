@@ -2,13 +2,16 @@ import { describe, expect, it, vi } from 'vitest';
 import { handleRequest } from './index';
 import { importListing, parseListingHtml, validateListingUrl } from './listings';
 import {
+  decodePolyline,
   durationSeconds,
   parseTransit,
+  parseTransitous,
   routeJourney,
+  transitousUrl,
   triasRequest,
   validateRouteRequest,
 } from './routing';
-import { listingHtml, transitXml, walkingJson } from './fixtures';
+import { listingHtml, transitXml, transitousJson, walkingJson } from './fixtures';
 import type { RouteRequest } from '../src/services/types';
 
 const sourceUrl = 'https://flatsforfriendz.com/listing/offer/00000000-0000-4000-8000-000000000001';
@@ -84,12 +87,60 @@ describe('routing providers', () => {
   it('uses longitude/latitude for ORS and normalizes pedestrian route geometry', async () => {
     const fetcher = vi.fn<typeof fetch>(async () => Response.json(walkingJson));
     const result = await routeJourney(route, { ORS_API_KEY: 'test-secret' }, fetcher);
+    expect(fetcher.mock.calls[0][0]).toBe(
+      'https://api.heigit.org/openrouteservice/v2/directions/foot-walking/geojson',
+    );
     expect(JSON.parse(fetcher.mock.calls[0][1]!.body as string).coordinates[0]).toEqual([
       9.16, 48.77,
     ]);
     expect(result.durationSeconds).toBe(840);
     expect(result.geometry?.[0]).toEqual({ lat: 48.77, lng: 9.16 });
     expect(JSON.stringify(result)).not.toContain('test-secret');
+  });
+  it('queries Transitous without a key, decodes leg geometry, and handles arrive/direct routes', async () => {
+    const url = transitousUrl({
+      ...route,
+      mode: 'transit',
+      time: { kind: 'arrive', at: '2027-01-12T08:30:00Z' },
+    });
+    expect(url).toContain('fromPlace=48.77%2C9.16');
+    expect(url).toContain('toPlace=48.7841%2C9.1816');
+    expect(url).toContain('arriveBy=true');
+    const fetcher = vi.fn<typeof fetch>(async () => Response.json(transitousJson));
+    const result = await routeJourney({ ...route, mode: 'transit' }, {}, fetcher);
+    expect((fetcher.mock.calls[0][1]?.headers as Record<string, string>)['User-Agent']).toContain(
+      'ZimmerStuttgart',
+    );
+    expect(result.provider).toBe('Transitous · MOTIS');
+    expect(result.durationSeconds).toBe(1260);
+    expect(result.transfers).toBe(0);
+    expect(result.legs.map((leg) => leg.mode)).toEqual(['walk', 'transit', 'walk']);
+    expect(result.legs[1].line).toBe('U1');
+    expect(result.legs[0].from).toBeUndefined();
+    expect(result.legs[0].to).toBe('Marienplatz');
+    expect(result.geometry?.length).toBeGreaterThanOrEqual(2);
+    expect(decodePolyline('_p~iF~ps|U_ulLnnqC', 5)).toEqual([
+      { lat: 38.5, lng: -120.2 },
+      { lat: 40.7, lng: -120.95 },
+    ]);
+    expect(() =>
+      parseTransitous(
+        {
+          itineraries: [
+            {
+              ...transitousJson.itineraries[0],
+              legs: [{ ...transitousJson.itineraries[0].legs[0], cancelled: true }],
+            },
+          ],
+        },
+        { ...route, mode: 'transit' },
+      ),
+    ).toThrow('No public');
+    const direct = parseTransitous(
+      { itineraries: [], direct: [transitousJson.itineraries[0]] },
+      { ...route, mode: 'transit' },
+    );
+    expect(direct.durationSeconds).toBe(1260);
   });
   it('constructs TRIAS departure/arrival queries with escaped credentials', () => {
     const xml = triasRequest(
@@ -176,6 +227,10 @@ describe('HTTP API', () => {
       ...env,
       ORS_API_KEY: 'never expose this',
     });
-    expect(await health.json()).toMatchObject({ walking: true, transit: false });
+    expect(await health.json()).toMatchObject({
+      walking: true,
+      transit: true,
+      transitProvider: 'transitous',
+    });
   });
 });

@@ -5,6 +5,7 @@ import { ApiError, isRecord, limitedText, providerFetch } from './http';
 
 export type RoutingEnv = {
   ORS_API_KEY?: string;
+  TRANSIT_ENDPOINT?: string;
   TRIAS_REQUESTOR_REF?: string;
   TRIAS_ENDPOINT?: string;
 };
@@ -241,12 +242,181 @@ export function parseTransit(xml: string, query: RouteRequest): Journey {
   };
 }
 
+export function decodePolyline(encoded: string, precision = 7): { lat: number; lng: number }[] {
+  if (!encoded || !Number.isInteger(precision) || precision < 1 || precision > 8) return [];
+  const factor = 10 ** precision;
+  const coords: { lat: number; lng: number }[] = [];
+  let index = 0;
+  let lat = 0;
+  let lng = 0;
+  while (index < encoded.length) {
+    let result = 0;
+    let shift = 0;
+    let byte = 0;
+    do {
+      if (index >= encoded.length) return [];
+      byte = encoded.charCodeAt(index++) - 63;
+      if (byte < 0) return [];
+      result |= (byte & 0x1f) << shift;
+      shift += 5;
+    } while (byte >= 0x20);
+    lat += result & 1 ? ~(result >> 1) : result >> 1;
+    result = 0;
+    shift = 0;
+    do {
+      if (index >= encoded.length) return [];
+      byte = encoded.charCodeAt(index++) - 63;
+      if (byte < 0) return [];
+      result |= (byte & 0x1f) << shift;
+      shift += 5;
+    } while (byte >= 0x20);
+    lng += result & 1 ? ~(result >> 1) : result >> 1;
+    const point = { lat: lat / factor, lng: lng / factor };
+    if (validCoordinates(point)) coords.push(point);
+  }
+  return coords;
+}
+
+export function transitousUrl(
+  query: RouteRequest,
+  endpoint = 'https://api.transitous.org/api/v1/plan',
+  now = new Date(),
+): string {
+  const url = new URL(endpoint);
+  url.search = new URLSearchParams({
+    fromPlace: `${query.origin.lat},${query.origin.lng}`,
+    toPlace: `${query.destination.lat},${query.destination.lng}`,
+    time: query.time?.at ?? now.toISOString(),
+    arriveBy: query.time?.kind === 'arrive' ? 'true' : 'false',
+  }).toString();
+  return url.href;
+}
+
+function selectTransitousItinerary(
+  candidates: unknown,
+  query: RouteRequest,
+): Record<string, any> | undefined {
+  const at = query.time ? Date.parse(query.time.at) : undefined;
+  const eligible = list(candidates).filter((item) => {
+    if (!isRecord(item) || !iso(item.startTime) || !iso(item.endTime)) return false;
+    const legs = list(item.legs);
+    if (!legs.length || legs.some((leg) => !isRecord(leg) || leg.cancelled === true)) return false;
+    if (at === undefined) return true;
+    return query.time?.kind === 'arrive'
+      ? Date.parse(item.endTime) <= at
+      : Date.parse(item.startTime) >= at;
+  });
+  eligible.sort((a, b) =>
+    query.time?.kind === 'arrive'
+      ? Date.parse(b.startTime) - Date.parse(a.startTime)
+      : Date.parse(a.endTime) - Date.parse(b.endTime) ||
+        Date.parse(a.startTime) - Date.parse(b.startTime),
+  );
+  return eligible[0];
+}
+
+export function parseTransitous(data: unknown, query: RouteRequest): Journey {
+  if (!isRecord(data))
+    throw new ApiError(
+      502,
+      'INVALID_PROVIDER_RESPONSE',
+      'The transit provider returned an unreadable response.',
+    );
+  const itinerary =
+    selectTransitousItinerary(data.itineraries, query) ??
+    selectTransitousItinerary(data.direct, query);
+  if (!itinerary)
+    throw new ApiError(
+      404,
+      'NO_ROUTE',
+      'No public transport connection was found for this time. Try a different time or a nearby location.',
+    );
+  const stopName = (place: unknown): string | undefined => {
+    const name = isRecord(place) && typeof place.name === 'string' ? place.name.trim() : '';
+    return name && name !== 'START' && name !== 'END' ? name : undefined;
+  };
+  const legs: JourneyLeg[] = [];
+  const geometry: { lat: number; lng: number }[] = [];
+  for (const leg of list(itinerary.legs)) {
+    const legMode = typeof leg.mode === 'string' ? leg.mode.toUpperCase() : '';
+    const legStart = iso(leg.startTime);
+    const legEnd = iso(leg.endTime);
+    const legDuration =
+      typeof leg.duration === 'number' && Number.isFinite(leg.duration) && leg.duration >= 0
+        ? leg.duration
+        : legStart && legEnd
+          ? Math.max(0, (Date.parse(legEnd) - Date.parse(legStart)) / 1000)
+          : undefined;
+    const from = stopName(leg.from);
+    const to = stopName(leg.to);
+    if (legMode === 'WALK' || legMode === 'BIKE') {
+      legs.push({
+        mode: 'walk',
+        label: 'Walk / transfer',
+        durationSeconds: legDuration,
+        ...(from ? { from } : {}),
+        ...(to ? { to } : {}),
+      });
+    } else {
+      const line =
+        (typeof leg.routeShortName === 'string' && leg.routeShortName.trim()) ||
+        (typeof leg.mode === 'string' && leg.mode.trim()) ||
+        'Public transport';
+      const destination = typeof leg.headsign === 'string' ? leg.headsign.trim() : '';
+      legs.push({
+        mode: 'transit',
+        label: `${line}${destination ? ` → ${destination}` : ''}`,
+        line,
+        ...(from ? { from } : {}),
+        ...(to ? { to } : {}),
+        ...(legStart ? { departure: legStart } : {}),
+        ...(legEnd ? { arrival: legEnd } : {}),
+        ...(legDuration !== undefined ? { durationSeconds: legDuration } : {}),
+      });
+    }
+    if (isRecord(leg.legGeometry) && typeof leg.legGeometry.points === 'string') {
+      const precision =
+        typeof leg.legGeometry.precision === 'number' ? leg.legGeometry.precision : 7;
+      geometry.push(...decodePolyline(leg.legGeometry.points, precision));
+    }
+  }
+  const elapsed =
+    typeof itinerary.duration === 'number' &&
+    Number.isFinite(itinerary.duration) &&
+    itinerary.duration >= 0
+      ? itinerary.duration
+      : (Date.parse(itinerary.endTime) - Date.parse(itinerary.startTime)) / 1000;
+  if (elapsed < 0 || !legs.length)
+    throw new ApiError(
+      502,
+      'INVALID_PROVIDER_RESPONSE',
+      'The transit provider returned an incomplete connection.',
+    );
+  return {
+    mode: 'transit',
+    durationSeconds: elapsed,
+    departure: iso(itinerary.startTime),
+    arrival: iso(itinerary.endTime),
+    transfers: Math.max(0, legs.filter((leg) => leg.mode === 'transit').length - 1),
+    legs,
+    geometry: geometry.length >= 2 ? geometry : undefined,
+    provider: 'Transitous · MOTIS',
+    attribution:
+      'Journey information: Transitous (transitous.org/sources) · Map data © OpenStreetMap contributors',
+    fetchedAt: new Date().toISOString(),
+    warnings: [
+      'Times include walking and transfer sections. Live delays are included only where supplied by the operator.',
+    ],
+  };
+}
+
 export async function routeJourney(
   query: RouteRequest,
   env: RoutingEnv,
   fetcher: typeof fetch = fetch,
 ): Promise<Journey> {
   let response: Response;
+  let transitProvider: 'trias' | 'transitous' | undefined;
   if (query.mode === 'walking') {
     if (!env.ORS_API_KEY)
       throw new ApiError(
@@ -255,7 +425,7 @@ export async function routeJourney(
         'Walking routes are not connected yet. Open this trip in Google Maps, or ask the site owner to configure openrouteservice.',
       );
     response = await providerFetch(
-      'https://api.openrouteservice.org/v2/directions/foot-walking/geojson',
+      'https://api.heigit.org/openrouteservice/v2/directions/foot-walking/geojson',
       {
         method: 'POST',
         headers: { Authorization: env.ORS_API_KEY, 'Content-Type': 'application/json' },
@@ -269,13 +439,8 @@ export async function routeJourney(
       },
       fetcher,
     );
-  } else {
-    if (!env.TRIAS_REQUESTOR_REF)
-      throw new ApiError(
-        503,
-        'NOT_CONFIGURED',
-        'Public transport is not connected yet. Open this trip in Google Maps, or ask the site owner to configure MobiData BW.',
-      );
+  } else if (env.TRIAS_REQUESTOR_REF) {
+    transitProvider = 'trias';
     const endpoint = env.TRIAS_ENDPOINT || 'https://efa-bw.de/trias';
     if (!endpoint.startsWith('https://'))
       throw new ApiError(503, 'NOT_CONFIGURED', 'The transit provider endpoint must use HTTPS.');
@@ -285,6 +450,22 @@ export async function routeJourney(
         method: 'POST',
         headers: { 'Content-Type': 'application/xml; charset=utf-8' },
         body: triasRequest(query, env.TRIAS_REQUESTOR_REF),
+      },
+      fetcher,
+    );
+  } else {
+    transitProvider = 'transitous';
+    const endpoint = env.TRANSIT_ENDPOINT || 'https://api.transitous.org/api/v1/plan';
+    if (!endpoint.startsWith('https://'))
+      throw new ApiError(503, 'NOT_CONFIGURED', 'The transit provider endpoint must use HTTPS.');
+    response = await providerFetch(
+      transitousUrl(query, endpoint),
+      {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': 'ZimmerStuttgart/1.0 (+https://github.com/aybarskrhn/housing_stutti)',
+        },
       },
       fetcher,
     );
@@ -304,15 +485,18 @@ export async function routeJourney(
         : 'The routing provider could not find or calculate this journey. Try another time or location.',
     );
   const body = await limitedText(response, 2 * 1024 * 1024);
-  if (query.mode === 'transit') return parseTransit(body, query);
+  if (transitProvider === 'trias') return parseTransit(body, query);
   try {
-    return parseWalking(JSON.parse(body));
+    const parsed = JSON.parse(body);
+    return transitProvider === 'transitous' ? parseTransitous(parsed, query) : parseWalking(parsed);
   } catch (error) {
     if (error instanceof ApiError) throw error;
     throw new ApiError(
       502,
       'INVALID_PROVIDER_RESPONSE',
-      'The walking provider returned an unreadable response.',
+      query.mode === 'transit'
+        ? 'The transit provider returned an unreadable response.'
+        : 'The walking provider returned an unreadable response.',
     );
   }
 }

@@ -53,17 +53,19 @@ Obtain a key from [openrouteservice](https://openrouteservice.org/). Add it as a
 npx wrangler secret put ORS_API_KEY --config server/wrangler.jsonc
 ```
 
-Paste the key at Wrangler’s prompt. The Worker calls `foot-walking` directions with longitude/latitude pairs, returns duration and actual pedestrian distance, and draws supplied route geometry. Requests time out rather than leaving the interface waiting indefinitely. Provider attribution remains visible with results.
+Paste the key at Wrangler’s prompt. The Worker calls HeiGIT’s `openrouteservice/v2/directions/foot-walking/geojson` endpoint with longitude/latitude pairs, returns duration and actual pedestrian distance, and draws supplied route geometry. Requests time out rather than leaving the interface waiting indefinitely. Provider attribution remains visible with results.
 
-### Transit: MobiData BW / EFA-BW
+### Transit: Transitous (default) / optional MobiData BW TRIAS
 
-Request TRIAS API access from [MobiData BW](https://mobidata-bw.de/pages/trias-api). They supply the requestor reference/key and applicable access conditions. Configure the key through Wrangler’s prompt:
+By default, public transport queries use [Transitous](https://transitous.org/) (`https://api.transitous.org/api/v1/plan`), which requires no API key and covers Stuttgart / VVS connections, walking/transfer legs, line names, supplied realtime timestamps, and decoded route geometry. Respect Transitous’s non-commercial usage terms, `User-Agent` identification, and rate limits (`TRANSIT_ENDPOINT` can be overridden in `server/wrangler.jsonc`).
+
+If you later obtain a TRIAS 1.2 `RequestorRef` from [MobiData BW](https://mobidata-bw.de/pages/trias-api), setting `TRIAS_REQUESTOR_REF` switches transit routing to TRIAS:
 
 ```sh
 npx wrangler secret put TRIAS_REQUESTOR_REF --config server/wrangler.jsonc
 ```
 
-The default endpoint is `https://efa-bw.de/trias`; change `TRIAS_ENDPOINT` if the provider assigns a different HTTPS endpoint. The adapter uses TRIAS 1.2 coordinate-based TripRequests, walking/transfer legs, line names, and supplied estimated timestamps. It excludes explicitly cancelled connections. Route lines appear only when coordinates are supplied; the interface does not invent a transit path.
+The default TRIAS endpoint is `https://efa-bw.de/trias`; change `TRIAS_ENDPOINT` if the provider assigns a different HTTPS endpoint.
 
 Times entered in the UI refer to Stuttgart (Europe/Berlin). Invalid spring DST times are rejected; the repeated autumn hour uses its earlier occurrence. Transit results depend on the requested date and the operator data available at query time. Missing services, expired credentials, rate limits, and absent connections are shown as errors with an external Google Maps option.
 

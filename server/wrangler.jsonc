@@ -6,6 +6,7 @@
   "workers_dev": true,
   "vars": {
     "ALLOWED_ORIGINS": "https://aybarskrhn.github.io,http://127.0.0.1:5173,http://localhost:5173",
+    "TRANSIT_ENDPOINT": "https://api.transitous.org/api/v1/plan",
     "TRIAS_ENDPOINT": "https://efa-bw.de/trias",
   },
   "ratelimits": [

@@ -49,7 +49,8 @@ export async function handleRequest(
     return json({
       ok: true,
       walking: Boolean(env.ORS_API_KEY),
-      transit: Boolean(env.TRIAS_REQUESTOR_REF),
+      transit: true,
+      transitProvider: env.TRIAS_REQUESTOR_REF ? 'trias' : 'transitous',
       listingPreview: 'flatsforfriendz',
     });
   if (!['/api/route', '/api/listing-preview'].includes(path))
