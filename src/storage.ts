@@ -24,6 +24,11 @@ export function validSourceUrl(value: string) {
     return false;
   }
 }
+const SAFE_DATA_IMAGE = /^data:image\/(?:png|jpe?g|webp|gif|avif);base64,[a-z0-9+/=]+$/i;
+export function validImageUrl(value: string) {
+  const trimmed = value.trim();
+  return validSourceUrl(trimmed) || SAFE_DATA_IMAGE.test(trimmed);
+}
 const validDate = (value: unknown) =>
   value === undefined ||
   (text(value) &&
@@ -84,9 +89,11 @@ export function parseDataset(raw: string): Dataset {
     if (
       room.images !== undefined &&
       (!Array.isArray(room.images) ||
-        !room.images.every((item) => text(item) && validSourceUrl(item)))
+        !room.images.every((item) => text(item) && validImageUrl(item)))
     )
-      throw new Error(`Invalid image link in “${room.title}”. Use http or https URLs.`);
+      throw new Error(
+        `Invalid image link in “${room.title}”. Use http/https URLs or uploaded images.`,
+      );
     roomIds.add(room.id);
   }
   const storeIds = new Set<string>();

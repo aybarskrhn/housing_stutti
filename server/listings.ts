@@ -110,7 +110,7 @@ function normalizeImageUrl(candidate: unknown, baseUrl: string): string | undefi
 }
 
 function collectJsonLdImages(value: unknown, out: string[], depth = 0) {
-  if (depth > 4 || !value) return;
+  if (depth > 5 || !value) return;
   if (typeof value === 'string') {
     out.push(value);
     return;
@@ -122,7 +122,91 @@ function collectJsonLdImages(value: unknown, out: string[], depth = 0) {
   if (isRecord(value)) {
     if (typeof value.contentUrl === 'string') out.push(value.contentUrl);
     if (typeof value.url === 'string') out.push(value.url);
+    if (typeof value.thumbnailUrl === 'string') out.push(value.thumbnailUrl);
     if (value.image) collectJsonLdImages(value.image, out, depth + 1);
+    if (value.photo) collectJsonLdImages(value.photo, out, depth + 1);
+    if (value.photos) collectJsonLdImages(value.photos, out, depth + 1);
+  }
+}
+
+function bestSrcsetUrl(srcset: string | null, baseUrl: string): string | undefined {
+  if (!srcset) return undefined;
+  let bestUrl: string | undefined;
+  let bestScore = -1;
+  for (const part of srcset.split(',')) {
+    const match = /^\s*(\S+)(?:\s+(\d+(?:\.\d+)?)(w|x))?\s*$/i.exec(part);
+    if (!match) continue;
+    const normalized = normalizeImageUrl(match[1], baseUrl);
+    if (!normalized) continue;
+    const rawScore = match[2] ? Number(match[2]) : 1;
+    const score = match[3]?.toLowerCase() === 'x' ? rawScore * 1000 : rawScore;
+    if (score > bestScore) {
+      bestScore = score;
+      bestUrl = normalized;
+    }
+  }
+  return bestUrl;
+}
+
+const IMAGE_ATTRS = [
+  'data-large',
+  'data-full',
+  'data-original',
+  'data-zoom-image',
+  'data-src',
+  'data-lazy-src',
+  'data-lazy',
+  'data-default',
+  'data-url',
+  'data-image',
+  'src',
+  'href',
+];
+
+function extractElementImage(el: any, sourceUrl: string): string | undefined {
+  for (const attr of IMAGE_ATTRS) {
+    const value = el.getAttribute(attr);
+    const normalized = value ? normalizeImageUrl(value, sourceUrl) : undefined;
+    if (normalized) return normalized;
+  }
+  for (const attr of ['data-srcset', 'srcset']) {
+    const fromSrcset = bestSrcsetUrl(el.getAttribute(attr), sourceUrl);
+    if (fromSrcset) return fromSrcset;
+  }
+  return undefined;
+}
+
+function collectEmbeddedJsonImages(
+  value: unknown,
+  out: string[],
+  inImageContext = false,
+  depth = 0,
+) {
+  if (depth > 8 || !value) return;
+  if (typeof value === 'string') {
+    if (
+      inImageContext &&
+      (/^(?:https?:)?\/\//i.test(value) || value.startsWith('/')) &&
+      /\.(?:jpe?g|png|webp|avif)(?:\?|$)|\/_next\/image|\/media\/up\//i.test(value)
+    ) {
+      out.push(value);
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectEmbeddedJsonImages(item, out, inImageContext, depth + 1);
+    return;
+  }
+  if (isRecord(value)) {
+    for (const [key, child] of Object.entries(value)) {
+      if (/(?:avatar|logo|icon|favicon|profile|author|user)/i.test(key)) continue;
+      const nextContext =
+        inImageContext ||
+        /^(?:image|images|photo|photos|gallery|pictures|media|thumbnail|thumbnails|cover|hero|large|medium|original)$/i.test(
+          key,
+        );
+      collectEmbeddedJsonImages(child, out, nextContext, depth + 1);
+    }
   }
 }
 
@@ -134,6 +218,10 @@ export function extractImages(
   const candidates: string[] = [];
 
   for (const node of nodes) {
+    if (typeIs(node, 'ImageObject')) {
+      collectJsonLdImages(node, candidates);
+      continue;
+    }
     if (
       [
         'RealEstateListing',
@@ -143,16 +231,21 @@ export function extractImages(
         'Residence',
         'Accommodation',
         'Offer',
-      ].some((type) => typeIs(node, type)) &&
-      node.image
-    )
-      collectJsonLdImages(node.image, candidates);
+      ].some((type) => typeIs(node, type))
+    ) {
+      if (node.image) collectJsonLdImages(node.image, candidates);
+      if (node.photo) collectJsonLdImages(node.photo, candidates);
+      if (node.photos) collectJsonLdImages(node.photos, candidates);
+      if (node.thumbnailUrl) collectJsonLdImages(node.thumbnailUrl, candidates);
+    }
   }
 
   for (const selector of [
     'meta[property="og:image"]',
     'meta[property="og:image:secure_url"]',
+    'meta[property="og:image:url"]',
     'meta[name="twitter:image"]',
+    'meta[name="twitter:image:src"]',
     'meta[itemprop="image"]',
   ]) {
     for (const el of document.querySelectorAll(selector)) {
@@ -160,10 +253,16 @@ export function extractImages(
       if (content) candidates.push(content);
     }
   }
+  for (const el of document.querySelectorAll('link[rel="image_src"]')) {
+    const href = el.getAttribute('href');
+    if (href) candidates.push(href);
+  }
 
   const domSelectors = [
     '#sliderTop img',
+    '#sliderTop a[href]',
     '.sp-slide img',
+    '.sp-slide a[href]',
     '.sp-thumbnail',
     '.gallery img',
     'a[href*="/media/up/"]',
@@ -174,31 +273,80 @@ export function extractImages(
     '[class*="gallery" i] img',
     '[class*="carousel" i] img',
     '[class*="slider" i] img',
+    '[class*="photo" i] img',
+    '[class*="image" i] img',
+    '[class*="listing" i] img',
+    '[class*="offer" i] img',
+    'picture source',
     'main img',
     'article img',
+    '#__next img',
     'img[itemprop="image"]',
   ];
   for (const selector of domSelectors) {
     for (const el of document.querySelectorAll(selector)) {
-      for (const attr of ['data-large', 'data-src', 'data-lazy', 'src', 'href']) {
-        const value = el.getAttribute(attr);
-        if (value) {
-          candidates.push(value);
-          break;
-        }
-      }
+      const extracted = extractElementImage(el, sourceUrl);
+      if (extracted) candidates.push(extracted);
+    }
+  }
+
+  for (const el of document.querySelectorAll(
+    '#sliderTop [style*="background-image"], .sp-slide [style*="background-image"], [class*="gallery" i] [style*="background-image"], [class*="slider" i] [style*="background-image"], [class*="photo" i] [style*="background-image"]',
+  )) {
+    const style = el.getAttribute('style') ?? '';
+    const bgMatch = /background-image\s*:\s*url\(\s*['"]?([^'")\s]+)['"]?\s*\)/i.exec(style);
+    if (bgMatch?.[1]) candidates.push(bgMatch[1]);
+  }
+
+  for (const script of document.querySelectorAll(
+    'script#__NEXT_DATA__, script[type="application/json"]',
+  )) {
+    try {
+      collectEmbeddedJsonImages(JSON.parse(script.textContent || ''), candidates);
+    } catch {
+      /* Ignore invalid embedded JSON */
+    }
+  }
+
+  for (const script of document.querySelectorAll(
+    'script:not([type]), script[type*="javascript"]',
+  )) {
+    const body = script.textContent || '';
+    if (!body.includes('/media/up/')) continue;
+    for (const match of body.matchAll(
+      /(?:https?:)?\/\/[^"'\s\\]+\/media\/up\/[^"'\s\\]+\.(?:jpe?g|png|webp|avif)|\/media\/up\/[^"'\s\\]+\.(?:jpe?g|png|webp|avif)/gi,
+    )) {
+      candidates.push(match[0]);
     }
   }
 
   const unique: string[] = [];
   const seen = new Set<string>();
-  for (const candidate of candidates) {
-    const normalized = normalizeImageUrl(candidate, sourceUrl);
-    if (!normalized || seen.has(normalized)) continue;
+  const pushNormalized = (rawCandidate: string) => {
+    const normalized = normalizeImageUrl(rawCandidate, sourceUrl);
+    if (!normalized || seen.has(normalized)) return;
     seen.add(normalized);
     unique.push(normalized);
-    if (unique.length >= MAX_IMAGES) break;
+  };
+
+  for (const candidate of candidates) {
+    pushNormalized(candidate);
+    if (unique.length >= MAX_IMAGES) return unique;
   }
+
+  if (unique.length === 0) {
+    for (const img of document.querySelectorAll('img')) {
+      if (img.closest('header, nav, footer')) continue;
+      const w = Number(img.getAttribute('width'));
+      const h = Number(img.getAttribute('height'));
+      if ((Number.isFinite(w) && w > 0 && w <= 48) || (Number.isFinite(h) && h > 0 && h <= 48))
+        continue;
+      const extracted = extractElementImage(img, sourceUrl);
+      if (extracted) pushNormalized(extracted);
+      if (unique.length >= MAX_IMAGES) break;
+    }
+  }
+
   return unique;
 }
 

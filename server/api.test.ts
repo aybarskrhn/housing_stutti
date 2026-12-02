@@ -72,6 +72,41 @@ describe('listing boundary', () => {
     expect(result.fields).not.toHaveProperty('location');
     expect(result.fields).not.toHaveProperty('composition');
   });
+  it('extracts lazy-loaded, srcset, background-image, and __NEXT_DATA__ images without placeholder short-circuiting', () => {
+    const wgUrl = 'https://www.wg-gesucht.de/wg-zimmer-in-Stuttgart-West.7654321.html';
+    const lazyHtml = `<html><head></head><body>
+      <h1 id="sliderTopTitle">Lazy gallery room</h1>
+      <div id="sliderTop">
+        <div class="sp-slide" style="background-image: url('https://img.wg-gesucht.de/media/up/2027/01/bg-slide.jpg')">
+          <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" data-original="https://img.wg-gesucht.de/media/up/2027/01/room-original.jpg" />
+        </div>
+        <picture>
+          <source srcset="/media/up/2027/01/room-small.jpg 400w, /media/up/2027/01/room-hd.jpg 1200w" />
+          <img src="/img/placeholder.png" />
+        </picture>
+      </div>
+      <script>var photos = ["https://img.wg-gesucht.de/media/up/2027/01/from-script.webp"];</script>
+      <div><span class="key_fact_value">600€</span><span class="key_fact_label">Gesamtmiete</span></div>
+      <div><span class="key_fact_value">18m²</span><span class="key_fact_label">Zimmergröße</span></div>
+    </body></html>`;
+    const wgResult = parseListingHtml(lazyHtml, wgUrl);
+    expect(wgResult.fields.images).toEqual([
+      'https://img.wg-gesucht.de/media/up/2027/01/room-original.jpg',
+      'https://www.wg-gesucht.de/media/up/2027/01/room-hd.jpg',
+      'https://img.wg-gesucht.de/media/up/2027/01/bg-slide.jpg',
+      'https://img.wg-gesucht.de/media/up/2027/01/from-script.webp',
+    ]);
+
+    const nextHtml = `<html><head>
+      <script type="application/ld+json">{"@context":"https://schema.org","@type":"RealEstateListing","name":"Next room","offers":{"price":550,"priceCurrency":"EUR","priceSpecification":{"unitCode":"MON"}},"mainEntity":{"@type":"Room","floorSize":{"value":16,"unitCode":"MTK"}}}</script>
+      <script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"offer":{"images":["https://assets.flatsforfriendz.com/rooms/next-1.jpg","https://assets.flatsforfriendz.com/rooms/next-2.webp"],"owner":{"avatar":"https://assets.flatsforfriendz.com/users/me.jpg"}}}}}</script>
+    </head><body></body></html>`;
+    const ffResult = parseListingHtml(nextHtml, sourceUrl);
+    expect(ffResult.fields.images).toEqual([
+      'https://assets.flatsforfriendz.com/rooms/next-1.jpg',
+      'https://assets.flatsforfriendz.com/rooms/next-2.webp',
+    ]);
+  });
   it('does not mistake whole-flat size or non-monthly/non-EUR prices for room facts', () => {
     const result = parseListingHtml(
       listingHtml.replace('"@type":"Room"', '"@type":"Apartment"').replace('"MON"', '"DAY"'),

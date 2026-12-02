@@ -62,12 +62,22 @@ describe('JSON data boundary', () => {
       expect(() => parseDataset(JSON.stringify(data))).toThrow(/source link/);
     }
     data.listings[0].sourceUrl = 'https://www.wg-gesucht.de/example';
-    data.listings[0].images = ['https://img.wg-gesucht.de/room-1.jpg'];
+    data.listings[0].images = [
+      'https://img.wg-gesucht.de/room-1.jpg',
+      'data:image/png;base64,iVBORw0KGgo=',
+    ];
     expect(parseDataset(JSON.stringify(data)).listings[0].images).toEqual([
       'https://img.wg-gesucht.de/room-1.jpg',
+      'data:image/png;base64,iVBORw0KGgo=',
     ]);
-    data.listings[0].images = ['javascript:alert(1)'];
-    expect(() => parseDataset(JSON.stringify(data))).toThrow(/image link/);
+    for (const bad of [
+      'javascript:alert(1)',
+      'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+      'data:text/html,test',
+    ]) {
+      data.listings[0].images = [bad];
+      expect(() => parseDataset(JSON.stringify(data))).toThrow(/image link/);
+    }
   });
 });
 

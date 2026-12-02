@@ -124,8 +124,12 @@ export function RoomCard({
   onFavorite: () => void;
   onCompare: () => void;
 }) {
-  const [imageFailed, setImageFailed] = useState(false);
-  const coverImage = !imageFailed ? room.images?.[0] : undefined;
+  const [failedImages, setFailedImages] = useState<string[]>([]);
+  useEffect(() => {
+    setFailedImages([]);
+  }, [room.id, room.images]);
+  const validImages = (room.images ?? []).filter((src) => !failedImages.includes(src));
+  const coverImage = validImages[0];
   return (
     <article className={`room-card${selected ? ' active' : ''}`}>
       {coverImage && (
@@ -139,10 +143,12 @@ export function RoomCard({
             alt={room.title}
             loading="lazy"
             referrerPolicy="no-referrer"
-            onError={() => setImageFailed(true)}
+            onError={() =>
+              setFailedImages((prev) => (prev.includes(coverImage) ? prev : [...prev, coverImage]))
+            }
           />
-          {room.images && room.images.length > 1 && (
-            <span className="card-photo-count">{room.images.length} photos</span>
+          {validImages.length > 1 && (
+            <span className="card-photo-count">{validImages.length} photos</span>
           )}
         </button>
       )}
@@ -330,6 +336,11 @@ export function RoomDetail({
     setActiveIndex(0);
     closeButton.current?.focus({ preventScroll: true });
   }, [room.id]);
+
+  useEffect(() => {
+    setFailedImages([]);
+    setActiveIndex(0);
+  }, [room.images]);
 
   return (
     <aside className="detail-panel" aria-labelledby={titleId}>

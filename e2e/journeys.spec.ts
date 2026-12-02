@@ -174,6 +174,39 @@ test('imports a wg-gesucht link with images and saves using only the house addre
   await expect(page.locator('.photo-counter')).toContainText('2 / 3');
 });
 
+test('takes typed image URLs on save and supports local image file uploads', async ({ page }) => {
+  const tinyPng = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    'base64',
+  );
+  await page.route('https://img.example.test/**', (route) =>
+    route.fulfill({ contentType: 'image/png', body: tinyPng }),
+  );
+
+  await page.getByRole('button', { name: 'Add room', exact: true }).click();
+  await page.getByLabel('Room title *', { exact: true }).fill('Photo upload room');
+  await page.getByLabel('Monthly total rent (€) *', { exact: true }).fill('575');
+  await page.getByLabel('Room size (m²) *', { exact: true }).fill('18');
+  await page.getByLabel('Latitude', { exact: true }).fill('48.775');
+  await page.getByLabel('Longitude', { exact: true }).fill('9.165');
+
+  await page.getByLabel('Upload room photos').setInputFiles({
+    name: 'room.png',
+    mimeType: 'image/png',
+    buffer: tinyPng,
+  });
+  await expect(page.locator('.form-image-thumb')).toHaveCount(1);
+
+  await page
+    .getByLabel('House & room photos', { exact: true })
+    .fill('https://img.example.test/typed-without-add-click.png');
+
+  await page.getByRole('dialog').getByRole('button', { name: 'Save room', exact: true }).click();
+  await expect(page.locator('.detail-panel')).toContainText('Photo upload room');
+  await expect(page.locator('.detail-panel .detail-photo')).toBeVisible();
+  await expect(page.locator('.photo-counter')).toContainText('1 / 2');
+});
+
 test('compares multiple rooms with the same transit destination and departure instant', async ({
   page,
 }) => {

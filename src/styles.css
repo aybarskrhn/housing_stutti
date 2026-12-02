@@ -2906,11 +2906,13 @@ button {
 }
 .address-lookup-row {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   align-items: stretch;
 }
 .address-lookup-row input {
-  flex: 1;
+  flex: 1 1 160px;
+  min-width: 0;
 }
 .address-lookup-row .button {
   flex-shrink: 0;
@@ -2926,6 +2928,15 @@ button {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  border-radius: 10px;
+  transition:
+    background-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+.form-images.is-dragging {
+  background: #f3f6ed;
+  box-shadow: 0 0 0 2px #4f6c4566;
+  padding: 8px;
 }
 .form-image-grid {
   display: grid;
@@ -2939,6 +2950,15 @@ button {
   overflow: hidden;
   border: 1px solid #dfe3d9;
   background: #eef1e6;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.form-image-fallback {
+  font-size: 10px;
+  color: var(--ink-muted, #60695f);
+  padding: 0 6px;
+  text-align: center;
 }
 .form-image-thumb img {
   width: 100%;

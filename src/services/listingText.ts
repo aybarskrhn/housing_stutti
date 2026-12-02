@@ -24,6 +24,19 @@ export function extractListingText(raw: string, sourceUrl?: string): ListingPrev
   const title = capture(/^(?:title|titel)\s*:\s*(.+)$/im);
   const address = capture(/^(?:address|adresse)\s*:\s*(.+)$/im);
   const neighborhood = capture(/^(?:neighbou?rhood|stadtteil)\s*:\s*(.+)$/im);
+  const imageMatches = content.match(
+    /https?:\/\/[^\s<>"')\]]+\.(?:jpe?g|png|webp|avif)(?:\?[^\s<>"')\]]*)?/gi,
+  );
+  const images = Array.from(
+    new Set(
+      (imageMatches ?? []).filter(
+        (url) =>
+          !/(?:^|[/._-])(logo|icon|favicon|avatar|no_avatar|profile_pic|user_image|sprite|pixel|badge|placeholder|1x1)(?:[/._-]|$)/i.test(
+            url,
+          ),
+      ),
+    ),
+  ).slice(0, 12);
   return {
     provider: 'pasted text',
     fields: {
@@ -32,6 +45,7 @@ export function extractListingText(raw: string, sourceUrl?: string): ListingPrev
       ...(neighborhood ? { neighborhood } : {}),
       ...(rent && parsePrice(rent) ? { rent: parsePrice(rent) } : {}),
       ...(size && parsePrice(size) ? { size: parsePrice(size) } : {}),
+      ...(images.length ? { images } : {}),
       notes: content,
       ...(sourceUrl ? { sourceUrl } : {}),
     },

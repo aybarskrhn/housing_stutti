@@ -55,4 +55,10 @@ describe('pasted listing extraction', () => {
     expect(preview.fields.size).toBeUndefined();
     expect(preview.fields).not.toHaveProperty('composition');
   });
+  it('extracts image URLs from pasted text when explicitly included', () => {
+    const preview = extractListingText(
+      'Title: Sunny room\nhttps://img.wg-gesucht.de/media/up/room1.jpg\nhttps://example.com/avatar.png',
+    );
+    expect(preview.fields.images).toEqual(['https://img.wg-gesucht.de/media/up/room1.jpg']);
+  });
 });

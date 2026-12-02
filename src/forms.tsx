@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { ImagePlus, LoaderCircle, MapPin, MousePointer2, Search, X } from 'lucide-react';
+import { ImagePlus, LoaderCircle, MapPin, MousePointer2, Search, Upload, X } from 'lucide-react';
 import { requestGeocode } from './services/client';
-import { validCoordinates, validSourceUrl } from './storage';
+import { validCoordinates, validImageUrl } from './storage';
 import { COMPOSITIONS, type Coordinates, type Listing, type Place } from './types';
 
 export type RoomDraft = {
@@ -181,6 +181,56 @@ function LocationFields({
   );
 }
 
+const MAX_IMAGE_FILE_BYTES = 15 * 1024 * 1024;
+const DIRECT_DATA_URL_BYTES = 150 * 1024;
+const SUPPORTED_RASTER_MIME = /^image\/(?:png|jpe?g|webp|gif|avif)$/i;
+
+function readBlobAsDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolve(reader.result);
+      else reject(new Error('Could not read the image file.'));
+    };
+    reader.onerror = () => reject(new Error('Could not read the image file.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function readImageFile(file: File): Promise<string> {
+  if (!SUPPORTED_RASTER_MIME.test(file.type)) {
+    throw new Error(`Unsupported file type “${file.name || 'image'}”. Use PNG, JPG, WebP, or GIF.`);
+  }
+  if (file.size > MAX_IMAGE_FILE_BYTES) {
+    throw new Error(`“${file.name || 'Image'}” is larger than 15 MB.`);
+  }
+  const rawUrl = await readBlobAsDataUrl(file);
+  if (file.size <= DIRECT_DATA_URL_BYTES) return rawUrl;
+
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Invalid image data.'));
+      el.src = rawUrl;
+    });
+    const maxEdge = 1200;
+    const scale = Math.min(1, maxEdge / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+    const width = Math.max(1, Math.round(img.naturalWidth * scale));
+    const height = Math.max(1, Math.round(img.naturalHeight * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return rawUrl;
+    ctx.drawImage(img, 0, 0, width, height);
+    const compressed = canvas.toDataURL('image/jpeg', 0.82);
+    return compressed.length < rawUrl.length ? compressed : rawUrl;
+  } catch {
+    return rawUrl;
+  }
+}
+
 export function RoomForm({
   draft,
   onChange,
@@ -201,7 +251,10 @@ export function RoomForm({
   const [lookupNote, setLookupNote] = useState<string | null>(null);
   const [imageInput, setImageInput] = useState('');
   const [imageError, setImageError] = useState<string | null>(null);
+  const [draggingPhotos, setDraggingPhotos] = useState(false);
+  const [failedThumbs, setFailedThumbs] = useState<string[]>([]);
   const photoInputId = useId();
+  const photoFileInput = useRef<HTMLInputElement>(null);
   const controller = useRef<AbortController | null>(null);
 
   useEffect(() => () => controller.current?.abort(), []);
@@ -212,8 +265,8 @@ export function RoomForm({
       onChange({ ...draft, [key]: event.target.value }),
   });
 
-  async function lookupAddress(): Promise<Coordinates | null> {
-    const query = draft.address.trim();
+  async function lookupAddress(sourceDraft: RoomDraft = draft): Promise<Coordinates | null> {
+    const query = sourceDraft.address.trim();
     if (!isConfirmedAddress(query)) {
       setLocationError(
         'Enter the street address of the house, pick a location on the map, or enter coordinates.',
@@ -229,7 +282,7 @@ export function RoomForm({
     try {
       const result = await requestGeocode(query, active.signal);
       if (active.signal.aborted) return null;
-      const next = { ...draft, ...coordsToStrings(result.location) };
+      const next = { ...sourceDraft, ...coordsToStrings(result.location) };
       onChange(next);
       setLookupNote(
         result.displayName ? `Located: ${result.displayName}` : 'Address located on the map.',
@@ -243,41 +296,76 @@ export function RoomForm({
     }
   }
 
+  function commitPendingImageUrls(): string[] | null {
+    const trimmed = imageInput.trim();
+    if (!trimmed) return draft.images;
+    const tokens = trimmed.split(/\s+/).filter(Boolean);
+    const invalid = tokens.find((token) => !validImageUrl(token));
+    if (invalid) {
+      setImageError('Paste complete http/https image URLs or upload image files.');
+      return null;
+    }
+    const merged = [...draft.images];
+    for (const token of tokens) {
+      if (!merged.includes(token)) merged.push(token);
+    }
+    onChange({ ...draft, images: merged });
+    setImageInput('');
+    setImageError(null);
+    return merged;
+  }
+
+  async function addImageFiles(files: FileList | File[] | null | undefined) {
+    if (!files || files.length === 0) return;
+    setImageError(null);
+    const added: string[] = [];
+    for (const file of Array.from(files)) {
+      try {
+        const dataUrl = await readImageFile(file);
+        if (validImageUrl(dataUrl)) added.push(dataUrl);
+      } catch (failure) {
+        setImageError((failure as Error).message);
+      }
+    }
+    if (added.length > 0) {
+      const merged = [...draft.images];
+      for (const item of added) {
+        if (!merged.includes(item)) merged.push(item);
+      }
+      onChange({ ...draft, images: merged });
+    }
+    if (photoFileInput.current) photoFileInput.current.value = '';
+  }
+
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
     if (!draft.title.trim()) return;
     setLocationError(null);
 
-    if (hasValidCoordinates(draft.lat, draft.lng)) {
-      onSave(draftToRoom(draft));
+    const images = commitPendingImageUrls();
+    if (images === null) return;
+    const activeDraft = images === draft.images ? draft : { ...draft, images };
+
+    if (hasValidCoordinates(activeDraft.lat, activeDraft.lng)) {
+      onSave(draftToRoom(activeDraft));
       return;
     }
 
-    if (!isConfirmedAddress(draft.address)) {
+    if (!isConfirmedAddress(activeDraft.address)) {
       setLocationError(
         'Enter the house address, pick a location on the map, or enter coordinates.',
       );
       return;
     }
 
-    const resolved = await lookupAddress();
+    const resolved = await lookupAddress(activeDraft);
     if (resolved) {
-      onSave(draftToRoom({ ...draft, ...coordsToStrings(resolved) }));
+      onSave(draftToRoom({ ...activeDraft, ...coordsToStrings(resolved) }));
     }
   }
 
   function addImageUrl() {
-    const trimmed = imageInput.trim();
-    if (!trimmed) return;
-    if (!validSourceUrl(trimmed)) {
-      setImageError('Paste a complete http or https image URL.');
-      return;
-    }
-    if (!draft.images.includes(trimmed)) {
-      onChange({ ...draft, images: [...draft.images, trimmed] });
-    }
-    setImageInput('');
-    setImageError(null);
+    commitPendingImageUrls();
   }
 
   const displayedError = locationError || error;
@@ -388,13 +476,35 @@ export function RoomForm({
         Original listing URL
         <input type="url" placeholder="https://www.wg-gesucht.de/…" {...field('sourceUrl')} />
       </label>
-      <div className="form-images">
+      <div
+        className={`form-images${draggingPhotos ? ' is-dragging' : ''}`}
+        onDragOver={(event) => {
+          event.preventDefault();
+          setDraggingPhotos(true);
+        }}
+        onDragLeave={() => setDraggingPhotos(false)}
+        onDrop={(event) => {
+          event.preventDefault();
+          setDraggingPhotos(false);
+          void addImageFiles(event.dataTransfer.files);
+        }}
+        onPaste={(event) => {
+          const files = Array.from(event.clipboardData?.files ?? []).filter((file) =>
+            file.type.startsWith('image/'),
+          );
+          if (files.length > 0) {
+            event.preventDefault();
+            void addImageFiles(files);
+          }
+        }}
+      >
         <label htmlFor={photoInputId}>House & room photos</label>
         <div className="address-lookup-row">
           <input
             id={photoInputId}
-            type="url"
-            placeholder="https://… (extracted automatically from links, or paste an image URL)"
+            type="text"
+            inputMode="url"
+            placeholder="Paste image URL(s) or drop/upload photos…"
             value={imageInput}
             onChange={(event) => {
               setImageInput(event.target.value);
@@ -410,6 +520,22 @@ export function RoomForm({
           <button type="button" className="button secondary" onClick={addImageUrl}>
             <ImagePlus size={14} /> Add photo
           </button>
+          <button
+            type="button"
+            className="button secondary"
+            onClick={() => photoFileInput.current?.click()}
+          >
+            <Upload size={14} /> Upload
+          </button>
+          <input
+            ref={photoFileInput}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif,image/avif"
+            multiple
+            hidden
+            aria-label="Upload room photos"
+            onChange={(event) => void addImageFiles(event.target.files)}
+          />
         </div>
         {imageError && (
           <p className="form-error" role="alert">
@@ -420,7 +546,18 @@ export function RoomForm({
           <div className="form-image-grid">
             {draft.images.map((src, index) => (
               <div className="form-image-thumb" key={`${src}-${index}`}>
-                <img src={src} alt={`Listing photo ${index + 1}`} referrerPolicy="no-referrer" />
+                {failedThumbs.includes(src) ? (
+                  <span className="form-image-fallback">No preview</span>
+                ) : (
+                  <img
+                    src={src}
+                    alt={`Listing photo ${index + 1}`}
+                    referrerPolicy="no-referrer"
+                    onError={() =>
+                      setFailedThumbs((prev) => (prev.includes(src) ? prev : [...prev, src]))
+                    }
+                  />
+                )}
                 <button
                   type="button"
                   className="icon-button"
