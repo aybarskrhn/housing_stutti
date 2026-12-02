@@ -1,8 +1,9 @@
-import { useEffect, useId, useRef, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import {
   ArrowDownUp,
   ArrowUpRight,
   Check,
+  ChevronLeft,
   ChevronRight,
   Heart,
   MapPin,
@@ -123,8 +124,28 @@ export function RoomCard({
   onFavorite: () => void;
   onCompare: () => void;
 }) {
+  const [imageFailed, setImageFailed] = useState(false);
+  const coverImage = !imageFailed ? room.images?.[0] : undefined;
   return (
     <article className={`room-card${selected ? ' active' : ''}`}>
+      {coverImage && (
+        <button
+          className="card-photo"
+          onClick={onSelect}
+          aria-label={`View photo of ${room.title}`}
+        >
+          <img
+            src={coverImage}
+            alt={room.title}
+            loading="lazy"
+            referrerPolicy="no-referrer"
+            onError={() => setImageFailed(true)}
+          />
+          {room.images && room.images.length > 1 && (
+            <span className="card-photo-count">{room.images.length} photos</span>
+          )}
+        </button>
+      )}
       <div className="card-top">
         <span
           className={`district-tag district-${room.neighborhood.toLowerCase().replace(/[^a-z]/g, '')}`}
@@ -299,9 +320,17 @@ export function RoomDetail({
 }) {
   const titleId = useId();
   const closeButton = useRef<HTMLButtonElement>(null);
+  const [failedImages, setFailedImages] = useState<string[]>([]);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const validImages = (room.images ?? []).filter((src) => !failedImages.includes(src));
+  const currentImage = validImages[activeIndex] ?? validImages[0];
+
   useEffect(() => {
+    setFailedImages([]);
+    setActiveIndex(0);
     closeButton.current?.focus({ preventScroll: true });
   }, [room.id]);
+
   return (
     <aside className="detail-panel" aria-labelledby={titleId}>
       <div className="detail-sticky-actions">
@@ -314,26 +343,70 @@ export function RoomDetail({
           <X size={18} />
         </button>
       </div>
-      <div className="detail-illustration">
-        <div className="room-art">
-          <div className="art-window">
-            <i />
-            <i />
-            <i />
-            <i />
-          </div>
-          <div className="art-print" />
-          <div className="art-plant">
-            <i />
-            <i />
-            <i />
-          </div>
-          <div className="art-table" />
-          <div className="art-chair" />
-        </div>
-        <span className="art-label">
-          {room.demo ? 'ILLUSTRATIVE DEMO ROOM' : 'YOUR NEXT CHAPTER'}
-        </span>
+      <div className={`detail-illustration${currentImage ? ' has-photo' : ''}`}>
+        {currentImage ? (
+          <>
+            <img
+              className="detail-photo"
+              src={currentImage}
+              alt={`${room.title} (${Math.min(activeIndex + 1, validImages.length)} of ${validImages.length})`}
+              referrerPolicy="no-referrer"
+              onError={() => {
+                setFailedImages((prev) =>
+                  prev.includes(currentImage) ? prev : [...prev, currentImage],
+                );
+                setActiveIndex(0);
+              }}
+            />
+            {validImages.length > 1 && (
+              <div className="detail-photo-controls">
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label="Previous photo"
+                  onClick={() =>
+                    setActiveIndex((index) => (index - 1 + validImages.length) % validImages.length)
+                  }
+                >
+                  <ChevronLeft size={16} />
+                </button>
+                <span className="photo-counter">
+                  {Math.min(activeIndex, validImages.length - 1) + 1} / {validImages.length}
+                </span>
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label="Next photo"
+                  onClick={() => setActiveIndex((index) => (index + 1) % validImages.length)}
+                >
+                  <ChevronRight size={16} />
+                </button>
+              </div>
+            )}
+          </>
+        ) : (
+          <>
+            <div className="room-art">
+              <div className="art-window">
+                <i />
+                <i />
+                <i />
+                <i />
+              </div>
+              <div className="art-print" />
+              <div className="art-plant">
+                <i />
+                <i />
+                <i />
+              </div>
+              <div className="art-table" />
+              <div className="art-chair" />
+            </div>
+            <span className="art-label">
+              {room.demo ? 'ILLUSTRATIVE DEMO ROOM' : 'YOUR NEXT CHAPTER'}
+            </span>
+          </>
+        )}
       </div>
       <div className="detail-content">
         <div className="detail-district">
@@ -521,6 +594,17 @@ export function Comparison({
               <th scope="col">The details</th>
               {rooms.map((room) => (
                 <th key={room.id} scope="col">
+                  {room.images?.[0] && (
+                    <img
+                      className="compare-photo"
+                      src={room.images[0]}
+                      alt={room.title}
+                      referrerPolicy="no-referrer"
+                      onError={(event) => {
+                        event.currentTarget.style.display = 'none';
+                      }}
+                    />
+                  )}
                   <span className="eyebrow">{room.neighborhood}</span>
                   <h3>{room.title}</h3>
                   <button className="text-button" onClick={() => onRemove(room.id)}>

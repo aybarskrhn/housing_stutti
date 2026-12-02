@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { listingHtml, transitXml, walkingJson } from '../server/fixtures';
+import { listingHtml, transitXml, walkingJson, wgGesuchtHtml } from '../server/fixtures';
 import { parseListingHtml } from '../server/listings';
 import { parseTransit, parseWalking } from '../server/routing';
 
@@ -119,6 +119,59 @@ test('uses pasted WG-Gesucht facts without requiring the online service', async 
     'https://www.wg-gesucht.de/my-room.html',
   );
   expect(requests).toBe(0);
+});
+
+test('imports a wg-gesucht link with images and saves using only the house address without typing coordinates', async ({
+  page,
+}) => {
+  const wgInput = 'http://wg-gesucht.de/wg-zimmer-in-Stuttgart-West.1234567.html';
+  const wgNormalized = 'https://wg-gesucht.de/wg-zimmer-in-Stuttgart-West.1234567.html';
+  const tinyPng = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    'base64',
+  );
+  await page.route('https://img.wg-gesucht.de/**', (route) =>
+    route.fulfill({ contentType: 'image/png', body: tinyPng }),
+  );
+  await page.route('https://wg-gesucht.de/media/**', (route) =>
+    route.fulfill({ contentType: 'image/png', body: tinyPng }),
+  );
+  await page.route('**/api/listing-preview', (route) =>
+    route.fulfill({ json: parseListingHtml(wgGesuchtHtml, wgNormalized) }),
+  );
+  let geocodedAddress: string | undefined;
+  await page.route('**/api/geocode', async (route) => {
+    geocodedAddress = route.request().postDataJSON()?.address;
+    await route.fulfill({
+      json: {
+        location: { lat: 48.7745, lng: 9.1672 },
+        displayName: 'Rotebühlstraße 80, 70178 Stuttgart',
+      },
+    });
+  });
+
+  await page.getByRole('button', { name: 'Add room', exact: true }).click();
+  await page.getByRole('button', { name: 'Start from a listing' }).click();
+  await page.getByLabel('Listing URL', { exact: true }).fill(wgInput);
+  await page.getByRole('button', { name: 'Read listing', exact: true }).click();
+
+  await expect(page.getByLabel('Room title *', { exact: true })).toHaveValue(
+    'Bright room in Stuttgart-West',
+  );
+  await expect(page.getByLabel('Address', { exact: true })).toHaveValue(
+    'Rotebühlstraße 80, 70178 Stuttgart (Stuttgart-West)',
+  );
+  await expect(page.getByLabel('Latitude', { exact: true })).toHaveValue('');
+  await expect(page.locator('.form-image-thumb')).toHaveCount(3);
+
+  await page.getByRole('dialog').getByRole('button', { name: 'Save room', exact: true }).click();
+  expect(geocodedAddress).toBe('Rotebühlstraße 80, 70178 Stuttgart (Stuttgart-West)');
+  await expect(page.locator('.room-card')).toHaveCount(9);
+  await expect(page.locator('.detail-panel')).toContainText('Bright room in Stuttgart-West');
+  await expect(page.locator('.detail-panel .detail-photo')).toBeVisible();
+  await expect(page.locator('.photo-counter')).toContainText('1 / 3');
+  await page.getByRole('button', { name: 'Next photo' }).click();
+  await expect(page.locator('.photo-counter')).toContainText('2 / 3');
 });
 
 test('compares multiple rooms with the same transit destination and departure instant', async ({

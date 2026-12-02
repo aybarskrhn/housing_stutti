@@ -81,6 +81,12 @@ export function parseDataset(raw: string): Dataset {
       throw new Error(`Invalid availability date in “${room.title}”. Use YYYY-MM-DD.`);
     if (room.sourceUrl !== undefined && (!text(room.sourceUrl) || !validSourceUrl(room.sourceUrl)))
       throw new Error(`Invalid source link in “${room.title}”. Use an http or https URL.`);
+    if (
+      room.images !== undefined &&
+      (!Array.isArray(room.images) ||
+        !room.images.every((item) => text(item) && validSourceUrl(item)))
+    )
+      throw new Error(`Invalid image link in “${room.title}”. Use http or https URLs.`);
     roomIds.add(room.id);
   }
   const storeIds = new Set<string>();

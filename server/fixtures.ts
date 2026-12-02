@@ -1,5 +1,26 @@
 // Fictional data shaped like the providers' documented public metadata and TRIAS 1.2 response.
-export const listingHtml = `<html><head><script type="application/ld+json">{"@context":"https://schema.org","@type":"RealEstateListing","name":"A fictional room in Stuttgart","description":"A room for testing. Two friendly flatmates.","mainEntity":{"@type":"Room","floorSize":{"value":19,"unitCode":"MTK"},"address":{"addressLocality":"Stuttgart","postalCode":"70176"}},"offers":{"price":580,"priceCurrency":"EUR","priceSpecification":{"unitCode":"MON"},"availabilityStarts":"2027-01-01T12:00:00Z"}}</script><script type="application/ld+json">broken metadata</script></head><body></body></html>`;
+export const listingHtml = `<html><head><meta property="og:image" content="https://assets.flatsforfriendz.com/rooms/room-hero.jpg"><script type="application/ld+json">{"@context":"https://schema.org","@type":"RealEstateListing","name":"A fictional room in Stuttgart","description":"A room for testing. Two friendly flatmates.","image":["https://assets.flatsforfriendz.com/rooms/room-hero.jpg","https://assets.flatsforfriendz.com/rooms/room-kitchen.jpg"],"mainEntity":{"@type":"Room","floorSize":{"value":19,"unitCode":"MTK"},"address":{"addressLocality":"Stuttgart","postalCode":"70176"}},"offers":{"price":580,"priceCurrency":"EUR","priceSpecification":{"unitCode":"MON"},"availabilityStarts":"2027-01-01T12:00:00Z"}}</script><script type="application/ld+json">broken metadata</script></head><body></body></html>`;
+
+export const wgGesuchtHtml = `<html><head><meta property="og:title" content="Bright room in Stuttgart-West | WG-Gesucht"><meta property="og:image" content="https://img.wg-gesucht.de/media/up/2027/01/room-main.sized.jpg"></head><body>
+  <h1 id="sliderTopTitle">Bright room in Stuttgart-West</h1>
+  <div id="sliderTop">
+    <img src="https://img.wg-gesucht.de/media/up/2027/01/room-main.sized.jpg" data-large="https://img.wg-gesucht.de/media/up/2027/01/room-main.large.jpg" />
+    <img data-src="/media/up/2027/01/kitchen.sized.jpg" src="/img/placeholder.png" />
+    <img src="https://img.wg-gesucht.de/img/avatar/user-1.jpg" />
+    <img src="https://img.wg-gesucht.de/img/logo.svg" />
+  </div>
+  <div><span class="key_fact_value">620€</span><span class="key_fact_label">Gesamtmiete</span></div>
+  <div><span class="key_fact_value">21m²</span><span class="key_fact_label">Zimmergröße</span></div>
+  <table>
+    <tr><th>Kaltmiete:</th><td>510 €</td></tr>
+    <tr><th>Nebenkosten:</th><td>110 €</td></tr>
+    <tr><th>Kaution:</th><td>1.000 €</td></tr>
+    <tr><th>frei ab:</th><td>01.02.2027</td></tr>
+  </table>
+  <a id="adresse" href="#map">Rotebühlstraße 80, 70178 Stuttgart (Stuttgart-West) Karte ansehen</a>
+  <div id="freitext_0_content" class="freitext">Sunny 21 sqm room facing the courtyard.</div>
+  <div id="freitext_2_content" class="freitext">Relaxed 3-person WG with occasional cooking nights.</div>
+</body></html>`;
 
 export const walkingJson = {
   features: [

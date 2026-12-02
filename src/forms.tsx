@@ -1,4 +1,7 @@
-import { MapPin, MousePointer2 } from 'lucide-react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { ImagePlus, LoaderCircle, MapPin, MousePointer2, Search, X } from 'lucide-react';
+import { requestGeocode } from './services/client';
+import { validCoordinates, validSourceUrl } from './storage';
 import { COMPOSITIONS, type Coordinates, type Listing, type Place } from './types';
 
 export type RoomDraft = {
@@ -19,10 +22,11 @@ export type RoomDraft = {
   availableFrom: string;
   notes: string;
   sourceUrl: string;
+  images: string[];
   favorite: boolean;
   demo: boolean;
 };
-export type ReferenceDraft = { name: string; lat: string; lng: string };
+export type ReferenceDraft = { name: string; address?: string; lat: string; lng: string };
 
 export function makeRoomDraft(room?: Listing): RoomDraft {
   return {
@@ -43,6 +47,7 @@ export function makeRoomDraft(room?: Listing): RoomDraft {
     availableFrom: room?.availableFrom ?? '',
     notes: room?.notes ?? '',
     sourceUrl: room?.sourceUrl ?? '',
+    images: room?.images ? [...room.images] : [],
     favorite: room?.favorite ?? false,
     demo: room?.demo ?? false,
   };
@@ -51,6 +56,7 @@ export function makeRoomDraft(room?: Listing): RoomDraft {
 export function draftToRoom(draft: RoomDraft): Listing {
   const optionalText = (value: string) => value.trim() || undefined;
   const optionalNumber = (value: string) => (value === '' ? undefined : Number(value));
+  const images = draft.images.map((item) => item.trim()).filter(Boolean);
   return {
     id: draft.id,
     title: draft.title.trim(),
@@ -68,51 +74,103 @@ export function draftToRoom(draft: RoomDraft): Listing {
     availableFrom: optionalText(draft.availableFrom),
     notes: optionalText(draft.notes),
     sourceUrl: optionalText(draft.sourceUrl),
+    ...(images.length ? { images } : {}),
     favorite: draft.favorite,
     demo: draft.demo,
   };
 }
 
-function CoordinatesFields({
+function hasValidCoordinates(lat: string, lng: string): boolean {
+  return (
+    lat.trim() !== '' &&
+    lng.trim() !== '' &&
+    validCoordinates({ lat: Number(lat), lng: Number(lng) })
+  );
+}
+
+function isConfirmedAddress(address: string): boolean {
+  const trimmed = address.trim();
+  return trimmed.length > 0 && !trimmed.includes('· confirm location');
+}
+
+function LocationFields({
+  address,
+  onAddressChange,
+  addressPlaceholder,
   value,
   onChange,
   onPick,
+  onLookup,
+  lookingUp,
+  lookupNote,
 }: {
+  address: string;
+  onAddressChange: (address: string) => void;
+  addressPlaceholder: string;
   value: { lat: string; lng: string };
   onChange: (coords: { lat: string; lng: string }) => void;
   onPick: () => void;
+  onLookup: () => void;
+  lookingUp: boolean;
+  lookupNote?: string | null;
 }) {
+  const addressId = useId();
   return (
     <fieldset className="coordinates-fields">
       <legend>
-        <MapPin size={14} /> Location on the map *
+        <MapPin size={14} /> Location *
       </legend>
-      <p className="fine-print">Pick an approximate location or enter decimal coordinates.</p>
+      <p className="fine-print">
+        Enter the address of the house, pick a spot on the map, or enter coordinates.
+      </p>
+      <div className="address-field-group">
+        <label htmlFor={addressId}>Address</label>
+        <div className="address-lookup-row">
+          <input
+            id={addressId}
+            placeholder={addressPlaceholder}
+            value={address}
+            onChange={(event) => onAddressChange(event.target.value)}
+          />
+          <button
+            type="button"
+            className="button secondary"
+            disabled={lookingUp || !isConfirmedAddress(address)}
+            onClick={onLookup}
+          >
+            {lookingUp ? <LoaderCircle size={14} className="spin" /> : <Search size={14} />}
+            {lookingUp ? 'Finding…' : 'Find address'}
+          </button>
+        </div>
+      </div>
+      {lookupNote && (
+        <p className="fine-print lookup-status" role="status">
+          {lookupNote}
+        </p>
+      )}
       <div className="form-grid">
         <label>
           Latitude
           <input
-            required
             type="number"
             min="-90"
             max="90"
             step="any"
             value={value.lat}
             onChange={(event) => onChange({ ...value, lat: event.target.value })}
-            placeholder="48.7841"
+            placeholder="48.7841 (optional with address)"
           />
         </label>
         <label>
           Longitude
           <input
-            required
             type="number"
             min="-180"
             max="180"
             step="any"
             value={value.lng}
             onChange={(event) => onChange({ ...value, lng: event.target.value })}
-            placeholder="9.1816"
+            placeholder="9.1816 (optional with address)"
           />
         </label>
       </div>
@@ -138,20 +196,94 @@ export function RoomForm({
   onPick: () => void;
   error: string | null;
 }) {
+  const [lookingUp, setLookingUp] = useState(false);
+  const [locationError, setLocationError] = useState<string | null>(null);
+  const [lookupNote, setLookupNote] = useState<string | null>(null);
+  const [imageInput, setImageInput] = useState('');
+  const [imageError, setImageError] = useState<string | null>(null);
+  const photoInputId = useId();
+  const controller = useRef<AbortController | null>(null);
+
+  useEffect(() => () => controller.current?.abort(), []);
+
   const field = (key: keyof RoomDraft) => ({
     value: String(draft[key]),
     onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
       onChange({ ...draft, [key]: event.target.value }),
   });
+
+  async function lookupAddress(): Promise<Coordinates | null> {
+    const query = draft.address.trim();
+    if (!isConfirmedAddress(query)) {
+      setLocationError(
+        'Enter the street address of the house, pick a location on the map, or enter coordinates.',
+      );
+      return null;
+    }
+    controller.current?.abort();
+    const active = new AbortController();
+    controller.current = active;
+    setLookingUp(true);
+    setLocationError(null);
+    setLookupNote(null);
+    try {
+      const result = await requestGeocode(query, active.signal);
+      if (active.signal.aborted) return null;
+      const next = { ...draft, ...coordsToStrings(result.location) };
+      onChange(next);
+      setLookupNote(
+        result.displayName ? `Located: ${result.displayName}` : 'Address located on the map.',
+      );
+      return result.location;
+    } catch (failure) {
+      if (!active.signal.aborted) setLocationError((failure as Error).message);
+      return null;
+    } finally {
+      if (!active.signal.aborted) setLookingUp(false);
+    }
+  }
+
+  async function handleSubmit(event: React.FormEvent) {
+    event.preventDefault();
+    if (!draft.title.trim()) return;
+    setLocationError(null);
+
+    if (hasValidCoordinates(draft.lat, draft.lng)) {
+      onSave(draftToRoom(draft));
+      return;
+    }
+
+    if (!isConfirmedAddress(draft.address)) {
+      setLocationError(
+        'Enter the house address, pick a location on the map, or enter coordinates.',
+      );
+      return;
+    }
+
+    const resolved = await lookupAddress();
+    if (resolved) {
+      onSave(draftToRoom({ ...draft, ...coordsToStrings(resolved) }));
+    }
+  }
+
+  function addImageUrl() {
+    const trimmed = imageInput.trim();
+    if (!trimmed) return;
+    if (!validSourceUrl(trimmed)) {
+      setImageError('Paste a complete http or https image URL.');
+      return;
+    }
+    if (!draft.images.includes(trimmed)) {
+      onChange({ ...draft, images: [...draft.images, trimmed] });
+    }
+    setImageInput('');
+    setImageError(null);
+  }
+
+  const displayedError = locationError || error;
+
   return (
-    <form
-      className="edit-form"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (!draft.title.trim()) return;
-        onSave(draftToRoom(draft));
-      }}
-    >
+    <form className="edit-form" onSubmit={(event) => void handleSubmit(event)}>
       <p className="form-intro">Bring a room into your shortlist. Fields marked * are required.</p>
       <label>
         Room title *
@@ -189,14 +321,23 @@ export function RoomForm({
           <input type="date" {...field('availableFrom')} />
         </label>
       </div>
-      <label>
-        Address or location note
-        <input placeholder="Street, or an approximate area" {...field('address')} />
-      </label>
-      <CoordinatesFields
+      <LocationFields
+        address={draft.address}
+        addressPlaceholder="e.g. Rotebühlstraße 80, 70178 Stuttgart"
+        onAddressChange={(address) => {
+          setLocationError(null);
+          setLookupNote(null);
+          onChange({ ...draft, address });
+        }}
         value={draft}
-        onChange={(coords) => onChange({ ...draft, ...coords })}
+        onChange={(coords) => {
+          setLocationError(null);
+          onChange({ ...draft, ...coords });
+        }}
         onPick={onPick}
+        onLookup={() => void lookupAddress()}
+        lookingUp={lookingUp}
+        lookupNote={lookupNote}
       />
       <div className="form-divider">The household</div>
       <label>
@@ -247,6 +388,57 @@ export function RoomForm({
         Original listing URL
         <input type="url" placeholder="https://www.wg-gesucht.de/…" {...field('sourceUrl')} />
       </label>
+      <div className="form-images">
+        <label htmlFor={photoInputId}>House & room photos</label>
+        <div className="address-lookup-row">
+          <input
+            id={photoInputId}
+            type="url"
+            placeholder="https://… (extracted automatically from links, or paste an image URL)"
+            value={imageInput}
+            onChange={(event) => {
+              setImageInput(event.target.value);
+              setImageError(null);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                addImageUrl();
+              }
+            }}
+          />
+          <button type="button" className="button secondary" onClick={addImageUrl}>
+            <ImagePlus size={14} /> Add photo
+          </button>
+        </div>
+        {imageError && (
+          <p className="form-error" role="alert">
+            {imageError}
+          </p>
+        )}
+        {draft.images.length > 0 && (
+          <div className="form-image-grid">
+            {draft.images.map((src, index) => (
+              <div className="form-image-thumb" key={`${src}-${index}`}>
+                <img src={src} alt={`Listing photo ${index + 1}`} referrerPolicy="no-referrer" />
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label={`Remove photo ${index + 1}`}
+                  onClick={() =>
+                    onChange({
+                      ...draft,
+                      images: draft.images.filter((_, itemIndex) => itemIndex !== index),
+                    })
+                  }
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
       <label>
         Your notes
         <textarea
@@ -263,17 +455,17 @@ export function RoomForm({
         />
         This is fictional demo data
       </label>
-      {error && (
+      {displayedError && (
         <p role="alert" className="form-error">
-          {error}
+          {displayedError}
         </p>
       )}
       <div className="form-actions">
         <button className="button secondary" type="button" onClick={onCancel}>
           Cancel
         </button>
-        <button className="button primary" type="submit">
-          Save room
+        <button className="button primary" type="submit" disabled={lookingUp}>
+          {lookingUp ? 'Locating address…' : 'Save room'}
         </button>
       </div>
     </form>
@@ -293,15 +485,54 @@ export function ReferenceForm({
   onCancel: () => void;
   onPick: () => void;
 }) {
+  const [lookingUp, setLookingUp] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [lookupNote, setLookupNote] = useState<string | null>(null);
+
+  async function lookupReferenceAddress(): Promise<Coordinates | null> {
+    const query = (draft.address ?? '').trim();
+    if (!isConfirmedAddress(query)) {
+      setError('Enter an address, pick a location on the map, or enter coordinates.');
+      return null;
+    }
+    setLookingUp(true);
+    setError(null);
+    setLookupNote(null);
+    try {
+      const result = await requestGeocode(query);
+      onChange({ ...draft, ...coordsToStrings(result.location) });
+      setLookupNote(
+        result.displayName ? `Located: ${result.displayName}` : 'Address located on the map.',
+      );
+      return result.location;
+    } catch (failure) {
+      setError((failure as Error).message);
+      return null;
+    } finally {
+      setLookingUp(false);
+    }
+  }
+
+  async function handleSubmit(event: React.FormEvent) {
+    event.preventDefault();
+    if (!draft.name.trim()) return;
+    setError(null);
+    if (hasValidCoordinates(draft.lat, draft.lng)) {
+      onSave({ name: draft.name.trim(), lat: Number(draft.lat), lng: Number(draft.lng) });
+      return;
+    }
+    if (!isConfirmedAddress(draft.address ?? '')) {
+      setError('Enter an address, pick a location on the map, or enter coordinates.');
+      return;
+    }
+    const resolved = await lookupReferenceAddress();
+    if (resolved) {
+      onSave({ name: draft.name.trim(), ...resolved });
+    }
+  }
+
   return (
-    <form
-      className="edit-form"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (draft.name.trim())
-          onSave({ name: draft.name.trim(), lat: Number(draft.lat), lng: Number(draft.lng) });
-      }}
-    >
+    <form className="edit-form" onSubmit={(event) => void handleSubmit(event)}>
       <p className="form-intro">
         Your office, campus, or favorite corner of Stuttgart. Every room will be compared to this
         place.
@@ -317,18 +548,36 @@ export function ReferenceForm({
           placeholder="e.g. My office"
         />
       </label>
-      <CoordinatesFields
+      <LocationFields
+        address={draft.address ?? ''}
+        addressPlaceholder="e.g. Keplerstraße 7, Stuttgart"
+        onAddressChange={(address) => {
+          setError(null);
+          setLookupNote(null);
+          onChange({ ...draft, address });
+        }}
         value={draft}
-        onChange={(coords) => onChange({ ...draft, ...coords })}
+        onChange={(coords) => {
+          setError(null);
+          onChange({ ...draft, ...coords });
+        }}
         onPick={onPick}
+        onLookup={() => void lookupReferenceAddress()}
+        lookingUp={lookingUp}
+        lookupNote={lookupNote}
       />
       <p className="fine-print">Stuttgart Hbf stays available as a separate distance comparison.</p>
+      {error && (
+        <p role="alert" className="form-error">
+          {error}
+        </p>
+      )}
       <div className="form-actions">
         <button type="button" className="button secondary" onClick={onCancel}>
           Cancel
         </button>
-        <button className="button primary" type="submit">
-          Set your place
+        <button type="submit" className="button primary" disabled={lookingUp}>
+          {lookingUp ? 'Locating…' : 'Set your place'}
         </button>
       </div>
     </form>

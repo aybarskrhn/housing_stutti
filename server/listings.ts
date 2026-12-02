@@ -4,6 +4,12 @@ import { parsePrice } from '../src/services/listingText';
 import type { ListingPreview } from '../src/services/types';
 import { ApiError, isRecord, limitedText, providerFetch } from './http';
 
+const MAX_IMAGES = 12;
+
+const isWgGesuchtHost = (host: string) => host === 'wg-gesucht.de' || host === 'www.wg-gesucht.de';
+const isFlatsForFriendzHost = (host: string) =>
+  host === 'flatsforfriendz.com' || host === 'www.flatsforfriendz.com';
+
 export function validateListingUrl(raw: unknown): URL {
   if (typeof raw !== 'string' || raw.length > 2000)
     throw new ApiError(400, 'INVALID_URL', 'Paste a valid listing link.');
@@ -11,37 +17,52 @@ export function validateListingUrl(raw: unknown): URL {
   try {
     url = new URL(raw);
   } catch {
-    throw new ApiError(400, 'INVALID_URL', 'Paste a complete https listing link.');
+    throw new ApiError(400, 'INVALID_URL', 'Paste a complete listing link.');
   }
-  if (url.protocol !== 'https:' || url.username || url.password || url.port)
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.port)
     throw new ApiError(
       400,
       'INVALID_URL',
-      'Use an https listing link without credentials or a custom port.',
+      'Use an http or https listing link without credentials or a custom port.',
     );
   const host = url.hostname.toLowerCase();
-  if (host === 'wg-gesucht.de' || host === 'www.wg-gesucht.de')
-    throw new ApiError(
-      422,
-      'MANUAL_IMPORT',
-      'WG-Gesucht automatic imports are not enabled. Keep the link and paste the listing text below, or enter its details manually.',
-    );
-  if (
-    !['flatsforfriendz.com', 'www.flatsforfriendz.com'].includes(host) ||
-    !/^\/(?:[a-z]{2}\/)?listing\/offer\/[a-f0-9-]{36}\/?$/i.test(url.pathname)
-  )
+  if (isFlatsForFriendzHost(host)) {
+    if (url.protocol !== 'https:')
+      throw new ApiError(
+        400,
+        'INVALID_URL',
+        'Use an https flatsforfriendz link without credentials or a custom port.',
+      );
+    if (!/^\/(?:[a-z]{2}\/)?listing\/offer\/[a-f0-9-]{36}\/?$/i.test(url.pathname))
+      throw new ApiError(
+        422,
+        'UNSUPPORTED_SITE',
+        'Use a flatsforfriendz or WG-Gesucht listing link, or paste the listing text below.',
+      );
+  } else if (isWgGesuchtHost(host)) {
+    const isOfferPath =
+      /^\/(?:[a-z]{2}\/)?(?:[^/]+\.)?\d+\.html$/i.test(url.pathname) &&
+      !/\.\d+\.\d+\.html$/i.test(url.pathname);
+    if (!isOfferPath)
+      throw new ApiError(
+        422,
+        'UNSUPPORTED_SITE',
+        'Use an individual WG-Gesucht listing link (ending in .<id>.html), or paste the listing text below.',
+      );
+    url.protocol = 'https:';
+  } else {
     throw new ApiError(
       422,
       'UNSUPPORTED_SITE',
-      'Use a flatsforfriendz offer link, or paste the listing text below.',
+      'Use a flatsforfriendz or WG-Gesucht listing link, or paste the listing text below.',
     );
+  }
   url.search = '';
   url.hash = '';
   return url;
 }
 
-export function parseListingHtml(html: string, sourceUrl: string): ListingPreview {
-  const { document } = parseHTML(html);
+function collectJsonLdNodes(document: any): Record<string, any>[] {
   const nodes: Record<string, any>[] = [];
   function collect(value: unknown, depth = 0) {
     if (depth > 10) return;
@@ -61,7 +82,166 @@ export function parseListingHtml(html: string, sourceUrl: string): ListingPrevie
       /* Other, broken metadata must not become executable code. */
     }
   }
-  const typeIs = (node: Record<string, any>, name: string) => [node['@type']].flat().includes(name);
+  return nodes;
+}
+
+const typeIs = (node: Record<string, any>, name: string) => [node['@type']].flat().includes(name);
+
+function normalizeImageUrl(candidate: unknown, baseUrl: string): string | undefined {
+  if (typeof candidate !== 'string') return undefined;
+  const trimmed = candidate.trim();
+  if (!trimmed || /^(?:data|blob|javascript):/i.test(trimmed)) return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed, baseUrl);
+  } catch {
+    return undefined;
+  }
+  if (!['http:', 'https:'].includes(parsed.protocol)) return undefined;
+  const path = parsed.pathname.toLowerCase();
+  if (
+    /\.svg$/i.test(path) ||
+    /(?:^|[/._-])(logo|icon|favicon|avatar|no_avatar|profile_pic|user_image|sprite|pixel|badge|placeholder|1x1)(?:[/._-]|$)/i.test(
+      path,
+    )
+  )
+    return undefined;
+  return parsed.href;
+}
+
+function collectJsonLdImages(value: unknown, out: string[], depth = 0) {
+  if (depth > 4 || !value) return;
+  if (typeof value === 'string') {
+    out.push(value);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectJsonLdImages(item, out, depth + 1);
+    return;
+  }
+  if (isRecord(value)) {
+    if (typeof value.contentUrl === 'string') out.push(value.contentUrl);
+    if (typeof value.url === 'string') out.push(value.url);
+    if (value.image) collectJsonLdImages(value.image, out, depth + 1);
+  }
+}
+
+export function extractImages(
+  document: any,
+  nodes: Record<string, any>[],
+  sourceUrl: string,
+): string[] {
+  const candidates: string[] = [];
+
+  for (const node of nodes) {
+    if (
+      [
+        'RealEstateListing',
+        'Room',
+        'Apartment',
+        'House',
+        'Residence',
+        'Accommodation',
+        'Offer',
+      ].some((type) => typeIs(node, type)) &&
+      node.image
+    )
+      collectJsonLdImages(node.image, candidates);
+  }
+
+  for (const selector of [
+    'meta[property="og:image"]',
+    'meta[property="og:image:secure_url"]',
+    'meta[name="twitter:image"]',
+    'meta[itemprop="image"]',
+  ]) {
+    for (const el of document.querySelectorAll(selector)) {
+      const content = el.getAttribute('content');
+      if (content) candidates.push(content);
+    }
+  }
+
+  const domSelectors = [
+    '#sliderTop img',
+    '.sp-slide img',
+    '.sp-thumbnail',
+    '.gallery img',
+    'a[href*="/media/up/"]',
+    'img[src*="/media/up/"]',
+    'img[data-src*="/media/up/"]',
+    'img[data-large]',
+    'img.img-responsive',
+    '[class*="gallery" i] img',
+    '[class*="carousel" i] img',
+    '[class*="slider" i] img',
+    'main img',
+    'article img',
+    'img[itemprop="image"]',
+  ];
+  for (const selector of domSelectors) {
+    for (const el of document.querySelectorAll(selector)) {
+      for (const attr of ['data-large', 'data-src', 'data-lazy', 'src', 'href']) {
+        const value = el.getAttribute(attr);
+        if (value) {
+          candidates.push(value);
+          break;
+        }
+      }
+    }
+  }
+
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (const candidate of candidates) {
+    const normalized = normalizeImageUrl(candidate, sourceUrl);
+    if (!normalized || seen.has(normalized)) continue;
+    seen.add(normalized);
+    unique.push(normalized);
+    if (unique.length >= MAX_IMAGES) break;
+  }
+  return unique;
+}
+
+const coordinate = (value: unknown) =>
+  typeof value === 'number' || (typeof value === 'string' && value.trim() !== '')
+    ? Number(value)
+    : NaN;
+
+const cleanText = (value: string | null | undefined) => (value ?? '').replace(/\s+/g, ' ').trim();
+
+function parseGermanOrIsoDate(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const isoMatch = /\b(\d{4}-\d{2}-\d{2})\b/.exec(raw);
+  if (isoMatch) {
+    const iso = isoMatch[1];
+    if (Number.isFinite(Date.parse(iso)) && new Date(iso).toISOString().slice(0, 10) === iso)
+      return iso;
+  }
+  const deMatch = /\b(\d{1,2})\.(\d{1,2})\.(\d{4})\b/.exec(raw);
+  if (deMatch) {
+    const day = deMatch[1].padStart(2, '0');
+    const month = deMatch[2].padStart(2, '0');
+    const year = deMatch[3];
+    const iso = `${year}-${month}-${day}`;
+    if (Number.isFinite(Date.parse(iso)) && new Date(iso).toISOString().slice(0, 10) === iso)
+      return iso;
+  }
+  return undefined;
+}
+
+function inferStuttgartNeighborhood(text: string): string | undefined {
+  const match =
+    /\b(Stuttgart-(?:West|Süd|Sued|Mitte|Nord|Ost)|Bad Cannstatt|Feuerbach|Vaihingen|Degerloch|Möhringen|Botnang|Zuffenhausen|Sillenbuch|Wangen|Hedelfingen|Untertürkheim|Obertürkheim|Weilimdorf|Stammheim|Münster|Birkach|Plieningen|Mühlhausen|Heslach|Killesberg)\b/i.exec(
+      text,
+    );
+  return match?.[1];
+}
+
+function parseFlatsForFriendzHtml(
+  document: any,
+  nodes: Record<string, any>[],
+  sourceUrl: string,
+): ListingPreview {
   const listing = nodes.find((node) => typeIs(node, 'RealEstateListing'));
   if (!listing)
     throw new ApiError(
@@ -83,18 +263,16 @@ export function parseListingHtml(html: string, sourceUrl: string): ListingPrevie
       ? parsePrice(String(floor.value))
       : undefined;
   const addr = entity?.address;
+  const hasStreet = typeof addr?.streetAddress === 'string' && addr.streetAddress.trim().length > 0;
   const address = [addr?.streetAddress, addr?.postalCode, addr?.addressLocality]
-    .filter((value) => typeof value === 'string')
+    .filter((value) => typeof value === 'string' && value.trim() !== '')
     .join(', ');
-  const coordinate = (value: unknown) =>
-    typeof value === 'number' || (typeof value === 'string' && value.trim() !== '')
-      ? Number(value)
-      : NaN;
   const geo = { lat: coordinate(entity?.geo?.latitude), lng: coordinate(entity?.geo?.longitude) };
   const name = typeof listing.name === 'string' ? listing.name.slice(0, 150) : undefined;
+  const images = extractImages(document, nodes, sourceUrl);
   const warnings = [
     'Review the price as total monthly rent and confirm all details before saving.',
-    'The public page may omit the exact address and location. Pick the room on the map; household composition is not inferred.',
+    'The public page may omit the exact address and location. Enter the house address or pick the room on the map; household composition is not inferred.',
   ];
   if (!monthly || currency !== 'EUR')
     warnings.push(
@@ -109,7 +287,7 @@ export function parseListingHtml(html: string, sourceUrl: string): ListingPrevie
     provider: 'flatsforfriendz',
     fields: {
       ...(name ? { title: name } : {}),
-      ...(address ? { address: `${address} · confirm location` } : {}),
+      ...(address ? { address: hasStreet ? address : `${address} · confirm location` } : {}),
       ...(monthly && currency === 'EUR' && price && price > 0 ? { rent: price } : {}),
       ...(roomSize ? { size: roomSize } : {}),
       ...(validCoordinates(geo) ? { location: geo } : {}),
@@ -117,10 +295,245 @@ export function parseListingHtml(html: string, sourceUrl: string): ListingPrevie
       ...(typeof listing.description === 'string'
         ? { notes: listing.description.slice(0, 20000) }
         : {}),
+      ...(images.length ? { images } : {}),
       sourceUrl,
     },
     warnings,
   };
+}
+
+function parseWgGesuchtHtml(
+  document: any,
+  nodes: Record<string, any>[],
+  sourceUrl: string,
+): ListingPreview {
+  const listing = nodes.find((node) =>
+    ['RealEstateListing', 'Apartment', 'Room', 'House', 'Residence', 'Accommodation'].some((type) =>
+      typeIs(node, type),
+    ),
+  );
+  const entity = isRecord(listing?.mainEntity)
+    ? listing.mainEntity
+    : (nodes.find((node) => ['Room', 'Apartment', 'House'].some((type) => typeIs(node, type))) ??
+      listing);
+  const offers = Array.isArray(listing?.offers) ? listing.offers[0] : listing?.offers;
+  const priceSpec = offers?.priceSpecification;
+
+  const domTitle = cleanText(
+    document.querySelector('#sliderTopTitle, .headline-detailed-view-title, h1')?.textContent,
+  );
+  const metaTitle = cleanText(
+    document
+      .querySelector('meta[property="og:title"], meta[name="twitter:title"]')
+      ?.getAttribute('content')
+      ?.replace(/\s*[|:-]\s*WG-Gesucht(?:\.de)?$/i, ''),
+  );
+  const rawTitle =
+    domTitle || (typeof listing?.name === 'string' ? cleanText(listing.name) : '') || metaTitle;
+  const title = rawTitle ? rawTitle.slice(0, 150) : undefined;
+
+  let rent: number | undefined;
+  let baseRent: number | undefined;
+  let utilities: number | undefined;
+  let deposit: number | undefined;
+  let size: number | undefined;
+  let availableFrom: string | undefined = parseGermanOrIsoDate(
+    typeof offers?.availabilityStarts === 'string' ? offers.availabilityStarts : undefined,
+  );
+
+  // Extract from JSON-LD offers/entity if present
+  const ldPrice = parsePrice(String(offers?.price ?? priceSpec?.price ?? ''));
+  const ldCurrency = offers?.priceCurrency ?? priceSpec?.priceCurrency;
+  if (ldPrice && ldPrice > 0 && (!ldCurrency || ldCurrency === 'EUR')) rent = ldPrice;
+
+  const ldFloor = entity?.floorSize;
+  if (
+    entity &&
+    typeIs(entity, 'Room') &&
+    (ldFloor?.unitCode === 'MTK' || ldFloor?.unitText === 'm²')
+  ) {
+    const parsedSize = parsePrice(String(ldFloor.value));
+    if (parsedSize && parsedSize > 0) size = parsedSize;
+  }
+
+  // Extract from WG-Gesucht key fact blocks and rows
+  const factPairs: { label: string; value: string }[] = [];
+  for (const valEl of document.querySelectorAll('.key_fact_value')) {
+    const parent = valEl.parentElement;
+    const labelEl =
+      parent?.querySelector('.key_fact_label') ??
+      valEl.nextElementSibling ??
+      valEl.previousElementSibling;
+    const label = cleanText(labelEl?.textContent);
+    const value = cleanText(valEl.textContent);
+    if (label && value) factPairs.push({ label, value });
+  }
+  for (const row of document.querySelectorAll('tr, .row')) {
+    const cells = row.querySelectorAll('th, td, [class*="col-"]');
+    if (cells.length >= 2) {
+      const label = cleanText(cells[0]?.textContent);
+      const value = cleanText(cells[1]?.textContent);
+      if (label && value && label.length < 60 && value.length < 80)
+        factPairs.push({ label, value });
+    }
+  }
+
+  for (const { label, value } of factPairs) {
+    if (!rent && /gesamtmiete|warmmiete|total rent/i.test(label)) {
+      const parsed = parsePrice(value);
+      if (parsed && parsed > 0) rent = parsed;
+    } else if (!baseRent && /kaltmiete|base rent/i.test(label)) {
+      const parsed = parsePrice(value);
+      if (parsed !== undefined) baseRent = parsed;
+    } else if (!utilities && /nebenkosten|utilities/i.test(label)) {
+      const parsed = parsePrice(value);
+      if (parsed !== undefined) utilities = parsed;
+    } else if (!deposit && /kaution|deposit/i.test(label)) {
+      const parsed = parsePrice(value);
+      if (parsed !== undefined) deposit = parsed;
+    } else if (!size && /zimmergr[oößs]+e|room size/i.test(label)) {
+      const parsed = parsePrice(value);
+      if (parsed && parsed > 0) size = parsed;
+    } else if (!availableFrom && /frei ab|available from/i.test(label)) {
+      availableFrom = parseGermanOrIsoDate(value);
+    }
+  }
+
+  const bodyText = cleanText(document.body?.textContent);
+  if (!rent) {
+    const m = /(?:gesamtmiete|warmmiete)\s*[:=]?\s*([\d.,]+)\s*€/i.exec(bodyText);
+    const parsed = m ? parsePrice(m[1]) : undefined;
+    if (parsed && parsed > 0) rent = parsed;
+  }
+  if (!baseRent) {
+    const m = /kaltmiete\s*[:=]?\s*([\d.,]+)\s*€/i.exec(bodyText);
+    const parsed = m ? parsePrice(m[1]) : undefined;
+    if (parsed !== undefined) baseRent = parsed;
+  }
+  if (!utilities) {
+    const m = /nebenkosten\s*[:=]?\s*([\d.,]+)\s*€/i.exec(bodyText);
+    const parsed = m ? parsePrice(m[1]) : undefined;
+    if (parsed !== undefined) utilities = parsed;
+  }
+  if (!deposit) {
+    const m = /kaution\s*[:=]?\s*([\d.,]+)\s*€/i.exec(bodyText);
+    const parsed = m ? parsePrice(m[1]) : undefined;
+    if (parsed !== undefined) deposit = parsed;
+  }
+  if (!size) {
+    const m = /zimmergr[oößs]+e\s*[:=]?\s*([\d.,]+)\s*(?:m²|m2|sqm)/i.exec(bodyText);
+    const parsed = m ? parsePrice(m[1]) : undefined;
+    if (parsed && parsed > 0) size = parsed;
+  }
+  if (!availableFrom) {
+    const m =
+      /(?:frei ab|available from)\s*[:=]?\s*(\d{1,2}\.\d{1,2}\.\d{4}|\d{4}-\d{2}-\d{2})/i.exec(
+        bodyText,
+      );
+    if (m) availableFrom = parseGermanOrIsoDate(m[1]);
+  }
+
+  // Address & neighborhood extraction
+  const addrNode = document.querySelector('#adresse, [data-testid="address"], a[href="#map"]');
+  const domAddress = cleanText(addrNode?.textContent)
+    .replace(/\s*karte ansehen\s*$/i, '')
+    .trim();
+  const ldAddr = entity?.address ?? listing?.address;
+  const ldStreet = typeof ldAddr?.streetAddress === 'string' ? cleanText(ldAddr.streetAddress) : '';
+  const ldAddress = [ldStreet, ldAddr?.postalCode, ldAddr?.addressLocality]
+    .filter((value) => typeof value === 'string' && value.trim() !== '')
+    .join(', ');
+  const address = domAddress || ldAddress || undefined;
+  const neighborhood = inferStuttgartNeighborhood(
+    `${address ?? ''} ${title ?? ''} ${cleanText(document.querySelector('.breadcrumb')?.textContent)}`,
+  );
+
+  // Coordinates from JSON-LD or data attributes
+  const mapEl = document.querySelector('[data-lat][data-lng], [data-latitude][data-longitude]');
+  const geo = {
+    lat: coordinate(
+      entity?.geo?.latitude ??
+        listing?.geo?.latitude ??
+        mapEl?.getAttribute('data-lat') ??
+        mapEl?.getAttribute('data-latitude'),
+    ),
+    lng: coordinate(
+      entity?.geo?.longitude ??
+        listing?.geo?.longitude ??
+        mapEl?.getAttribute('data-lng') ??
+        mapEl?.getAttribute('data-longitude'),
+    ),
+  };
+
+  // Notes from .freitext blocks or description
+  const freitextParts: string[] = [];
+  for (const el of document.querySelectorAll('.freitext, [id^="freitext_"]')) {
+    const chunk = cleanText(el.textContent);
+    if (chunk && !freitextParts.includes(chunk)) freitextParts.push(chunk);
+  }
+  const metaDesc = cleanText(
+    document.querySelector('meta[property="og:description"]')?.getAttribute('content'),
+  );
+  const notes =
+    (
+      freitextParts.join('\n\n') ||
+      (typeof listing?.description === 'string' ? cleanText(listing.description) : '') ||
+      metaDesc
+    ).slice(0, 20000) || undefined;
+
+  const images = extractImages(document, nodes, sourceUrl);
+
+  if (!title && !rent && !size)
+    throw new ApiError(
+      422,
+      'NO_LISTING_DATA',
+      'This WG-Gesucht page did not expose readable listing details. It may require login or bot verification. Paste its text below instead.',
+    );
+
+  const warnings = [
+    'Review the extracted WG-Gesucht details before saving, especially total monthly rent.',
+  ];
+  if (!validCoordinates(geo))
+    warnings.push(
+      address
+        ? 'Exact coordinates were not listed; saving will locate the house address on the map automatically.'
+        : 'Exact coordinates were not listed. Enter the house address or pick the spot on the map.',
+    );
+  if (!rent) warnings.push('Total monthly rent was not explicit; enter it manually.');
+  if (!size) warnings.push('Room size was not explicit; enter it manually.');
+
+  return {
+    provider: 'wg-gesucht',
+    fields: {
+      ...(title ? { title } : {}),
+      ...(neighborhood ? { neighborhood } : {}),
+      ...(address ? { address } : {}),
+      ...(rent ? { rent } : {}),
+      ...(baseRent !== undefined ? { baseRent } : {}),
+      ...(utilities !== undefined ? { utilities } : {}),
+      ...(deposit !== undefined ? { deposit } : {}),
+      ...(size ? { size } : {}),
+      ...(validCoordinates(geo) ? { location: geo } : {}),
+      ...(availableFrom ? { availableFrom } : {}),
+      ...(notes ? { notes } : {}),
+      ...(images.length ? { images } : {}),
+      sourceUrl,
+    },
+    warnings,
+  };
+}
+
+export function parseListingHtml(html: string, sourceUrl: string): ListingPreview {
+  const { document } = parseHTML(html);
+  const nodes = collectJsonLdNodes(document);
+  let host = '';
+  try {
+    host = new URL(sourceUrl).hostname.toLowerCase();
+  } catch {
+    host = '';
+  }
+  if (isWgGesuchtHost(host)) return parseWgGesuchtHtml(document, nodes, sourceUrl);
+  return parseFlatsForFriendzHtml(document, nodes, sourceUrl);
 }
 
 export async function importListing(
@@ -133,7 +546,8 @@ export async function importListing(
       url.href,
       {
         headers: {
-          Accept: 'text/html',
+          Accept: 'text/html,application/xhtml+xml',
+          'Accept-Language': 'de-DE,de;q=0.9,en;q=0.8',
           'User-Agent': 'ZimmerStuttgart/1.0 (user-requested listing preview)',
         },
       },

@@ -23,9 +23,11 @@ export default function ListingImport({
   function apply(preview: ListingPreview) {
     const fields: Partial<RoomDraft> = {};
     for (const [key, value] of Object.entries(preview.fields)) {
-      if (key === 'location' && typeof value === 'object' && value) {
+      if (key === 'location' && typeof value === 'object' && value && !Array.isArray(value)) {
         fields.lat = value.lat.toFixed(6);
         fields.lng = value.lng.toFixed(6);
+      } else if (key === 'images' && Array.isArray(value)) {
+        fields.images = value;
       } else if (value !== undefined) Object.assign(fields, { [key]: String(value) });
     }
     onApply(fields, preview.warnings.join(' '));
@@ -71,14 +73,14 @@ export default function ListingImport({
       {open && (
         <div id="listing-import-fields" className="import-fields">
           <p>
-            Read a public flatsforfriendz offer, or paste text from a listing you’ve opened.
-            Everything stays editable.
+            Read a public flatsforfriendz or WG-Gesucht offer, or paste text from a listing you’ve
+            opened. Everything stays editable.
           </p>
           <label>
             Listing URL
             <input
               type="url"
-              placeholder="https://flatsforfriendz.com/listing/offer/…"
+              placeholder="https://www.wg-gesucht.de/… or https://flatsforfriendz.com/listing/offer/…"
               value={url}
               onChange={(event) => {
                 controller.current?.abort();

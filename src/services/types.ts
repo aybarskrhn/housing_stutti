@@ -46,9 +46,14 @@ export type ListingPreview = {
       | 'availableFrom'
       | 'notes'
       | 'sourceUrl'
+      | 'images'
       | 'location'
     >
   >;
   warnings: string[];
-  provider: 'flatsforfriendz' | 'pasted text';
+  provider: 'flatsforfriendz' | 'wg-gesucht' | 'pasted text';
+};
+export type GeocodeResult = {
+  location: Coordinates;
+  displayName?: string;
 };

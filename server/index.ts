@@ -1,4 +1,5 @@
 import { ApiError, isRecord, limitedText } from './http';
+import { geocodeAddress, validateGeocodeRequest } from './geocode';
 import { importListing } from './listings';
 import { routeJourney, validateRouteRequest, type RoutingEnv } from './routing';
 
@@ -51,9 +52,10 @@ export async function handleRequest(
       walking: Boolean(env.ORS_API_KEY),
       transit: true,
       transitProvider: env.TRIAS_REQUESTOR_REF ? 'trias' : 'transitous',
-      listingPreview: 'flatsforfriendz',
+      listingPreview: ['flatsforfriendz', 'wg-gesucht'],
+      geocode: true,
     });
-  if (!['/api/route', '/api/listing-preview'].includes(path))
+  if (!['/api/route', '/api/listing-preview', '/api/geocode'].includes(path))
     return json({ error: { code: 'NOT_FOUND', message: 'Unknown endpoint.' } }, 404);
   if (request.method !== 'POST')
     return json(
@@ -78,6 +80,8 @@ export async function handleRequest(
     }
     if (path === '/api/route')
       return json(await routeJourney(validateRouteRequest(payload), env, fetcher));
+    if (path === '/api/geocode')
+      return json(await geocodeAddress(validateGeocodeRequest(payload), fetcher));
     if (!isRecord(payload)) throw new ApiError(400, 'INVALID_JSON', 'Provide a listing URL.');
     return json(await importListing(payload.url, fetcher));
   } catch (error) {

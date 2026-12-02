@@ -2826,6 +2826,137 @@ button {
     gap: 12px;
   }
 }
+.card-photo {
+  display: block;
+  width: 100%;
+  height: 112px;
+  padding: 0;
+  margin: 0 0 10px;
+  border-radius: 8px;
+  overflow: hidden;
+  position: relative;
+  background: #e9ece0;
+}
+.card-photo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.card-photo-count {
+  position: absolute;
+  right: 7px;
+  bottom: 7px;
+  font-size: 9px;
+  font-weight: 600;
+  color: #fffefa;
+  background: #1d342d99;
+  backdrop-filter: blur(4px);
+  padding: 2px 7px;
+  border-radius: 5px;
+}
+.detail-illustration.has-photo {
+  background: #243831;
+}
+.detail-photo {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.detail-photo-controls {
+  position: absolute;
+  inset: auto 10px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  pointer-events: none;
+}
+.detail-photo-controls > * {
+  pointer-events: auto;
+}
+.detail-photo-controls .icon-button {
+  width: 28px;
+  height: 28px;
+  background: #fffefae0;
+  color: var(--green);
+  box-shadow: 0 2px 8px #00000024;
+}
+.photo-counter {
+  font-size: 10px;
+  font-weight: 600;
+  color: #fffefa;
+  background: #1d342da6;
+  padding: 3px 8px;
+  border-radius: 99px;
+}
+.compare-photo {
+  width: 100%;
+  height: 78px;
+  object-fit: cover;
+  border-radius: 7px;
+  display: block;
+  margin-bottom: 8px;
+  background: #e9ece0;
+}
+.address-field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.address-lookup-row {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+.address-lookup-row input {
+  flex: 1;
+}
+.address-lookup-row .button {
+  flex-shrink: 0;
+  padding: 8px 12px;
+  min-height: 38px;
+  font-size: 11px;
+}
+.lookup-status {
+  color: #4f6c45;
+  margin-top: 0 !important;
+}
+.form-images {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.form-image-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
+  gap: 8px;
+}
+.form-image-thumb {
+  position: relative;
+  height: 62px;
+  border-radius: 7px;
+  overflow: hidden;
+  border: 1px solid #dfe3d9;
+  background: #eef1e6;
+}
+.form-image-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.form-image-thumb .icon-button {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #fffefae6;
+  color: var(--ink);
+  box-shadow: 0 1px 4px #00000026;
+}
 @media (prefers-reduced-motion: reduce) {
   *,
   *:before,

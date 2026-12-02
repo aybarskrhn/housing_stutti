@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { handleRequest } from './index';
+import { geocodeAddress, normalizeGeocodeQuery, validateGeocodeRequest } from './geocode';
 import { importListing, parseListingHtml, validateListingUrl } from './listings';
 import {
   decodePolyline,
@@ -11,7 +12,7 @@ import {
   triasRequest,
   validateRouteRequest,
 } from './routing';
-import { listingHtml, transitXml, transitousJson, walkingJson } from './fixtures';
+import { listingHtml, transitXml, transitousJson, walkingJson, wgGesuchtHtml } from './fixtures';
 import type { RouteRequest } from '../src/services/types';
 
 const sourceUrl = 'https://flatsforfriendz.com/listing/offer/00000000-0000-4000-8000-000000000001';
@@ -29,18 +30,47 @@ const req = (path: string, value: unknown, origin = 'https://aybarskrhn.github.i
 const env = { ALLOWED_ORIGINS: 'https://aybarskrhn.github.io' };
 
 describe('listing boundary', () => {
-  it('extracts monthly EUR room facts from the verified flatsforfriendz JSON-LD shape', () => {
+  it('extracts monthly EUR room facts and images from the verified flatsforfriendz JSON-LD shape', () => {
     const result = parseListingHtml(listingHtml, sourceUrl);
     expect(result.fields).toMatchObject({
       title: 'A fictional room in Stuttgart',
       rent: 580,
       size: 19,
       availableFrom: '2027-01-01',
+      images: [
+        'https://assets.flatsforfriendz.com/rooms/room-hero.jpg',
+        'https://assets.flatsforfriendz.com/rooms/room-kitchen.jpg',
+      ],
       sourceUrl,
     });
     expect(result.fields).not.toHaveProperty('location');
     expect(result.fields).not.toHaveProperty('composition');
     expect(result.warnings.join(' ')).toContain('map');
+  });
+  it('extracts WG-Gesucht facts, address, and deduplicated house images while filtering avatars/SVGs', () => {
+    const wgUrl = 'https://www.wg-gesucht.de/wg-zimmer-in-Stuttgart-West.1234567.html';
+    const result = parseListingHtml(wgGesuchtHtml, wgUrl);
+    expect(result.provider).toBe('wg-gesucht');
+    expect(result.fields).toMatchObject({
+      title: 'Bright room in Stuttgart-West',
+      neighborhood: 'Stuttgart-West',
+      address: 'Rotebühlstraße 80, 70178 Stuttgart (Stuttgart-West)',
+      rent: 620,
+      baseRent: 510,
+      utilities: 110,
+      deposit: 1000,
+      size: 21,
+      availableFrom: '2027-02-01',
+      sourceUrl: wgUrl,
+      images: [
+        'https://img.wg-gesucht.de/media/up/2027/01/room-main.sized.jpg',
+        'https://img.wg-gesucht.de/media/up/2027/01/room-main.large.jpg',
+        'https://www.wg-gesucht.de/media/up/2027/01/kitchen.sized.jpg',
+      ],
+    });
+    expect(result.fields.notes).toContain('Sunny 21 sqm room');
+    expect(result.fields).not.toHaveProperty('location');
+    expect(result.fields).not.toHaveProperty('composition');
   });
   it('does not mistake whole-flat size or non-monthly/non-EUR prices for room facts', () => {
     const result = parseListingHtml(
@@ -50,17 +80,25 @@ describe('listing boundary', () => {
     expect(result.fields.rent).toBeUndefined();
     expect(result.fields.size).toBeUndefined();
   });
-  it('rejects arbitrary destinations, credentials, non-listing paths, and lookalike domains', () => {
+  it('supports http/https wg-gesucht offer links and rejects arbitrary destinations, credentials, and non-listing paths', () => {
+    expect(
+      validateListingUrl('http://wg-gesucht.de/wg-zimmer-in-Stuttgart-West.1234567.html').href,
+    ).toBe('https://wg-gesucht.de/wg-zimmer-in-Stuttgart-West.1234567.html');
+    expect(validateListingUrl('https://www.wg-gesucht.de/en/1234567.html?utm=1#top').href).toBe(
+      'https://www.wg-gesucht.de/en/1234567.html',
+    );
     for (const url of [
       'http://127.0.0.1/',
       'https://flatsforfriendz.com.attacker.test/listing/offer/test',
       'https://user:pass@flatsforfriendz.com/',
       'https://flatsforfriendz.com:8080/',
       'https://flatsforfriendz.com/en/explore',
+      'http://wg-gesucht.de/',
+      'https://www.wg-gesucht.de/room.html',
+      'https://www.wg-gesucht.de/wg-zimmer-in-Stuttgart.124.0.1.0.html',
       'file:///etc/passwd',
     ])
       expect(() => validateListingUrl(url)).toThrow();
-    expect(() => validateListingUrl('https://www.wg-gesucht.de/room.html')).toThrow('not enabled');
   });
   it('validates every redirect before following it', async () => {
     const fetcher = vi.fn(
@@ -231,6 +269,51 @@ describe('HTTP API', () => {
       walking: true,
       transit: true,
       transitProvider: 'transitous',
+      listingPreview: ['flatsforfriendz', 'wg-gesucht'],
+      geocode: true,
     });
+  });
+});
+
+describe('address geocoding', () => {
+  it('validates addresses, defaults bare street queries to Stuttgart, and returns coordinates', async () => {
+    expect(() => validateGeocodeRequest({ address: 'ab' })).toThrow();
+    expect(() =>
+      validateGeocodeRequest({ address: '70176, Stuttgart · confirm location' }),
+    ).toThrow();
+    expect(normalizeGeocodeQuery('Rotebühlstraße 80')).toBe('Rotebühlstraße 80, Stuttgart');
+    expect(normalizeGeocodeQuery('Königstraße 10, Esslingen')).toBe('Königstraße 10, Esslingen');
+
+    const fetcher = vi.fn<typeof fetch>(async () =>
+      Response.json([
+        { lat: '48.7745', lon: '9.1672', display_name: 'Rotebühlstraße 80, Stuttgart' },
+      ]),
+    );
+    const response = await handleRequest(
+      req('/api/geocode', { address: 'Rotebühlstraße 80' }),
+      env,
+      fetcher,
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      location: { lat: 48.7745, lng: 9.1672 },
+      displayName: 'Rotebühlstraße 80, Stuttgart',
+    });
+    expect(fetcher.mock.calls[0][0]).toContain('nominatim.openstreetmap.org');
+  });
+
+  it('reports missing addresses and rate limits cleanly', async () => {
+    await expect(
+      geocodeAddress(
+        'Nowhere 999',
+        vi.fn(async () => Response.json([])),
+      ),
+    ).rejects.toThrow('Could not find coordinates');
+    await expect(
+      geocodeAddress(
+        'Rotebühlstraße 80',
+        vi.fn(async () => new Response('', { status: 429 })),
+      ),
+    ).rejects.toThrow('busy');
   });
 });

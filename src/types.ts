@@ -19,6 +19,7 @@ export type Listing = {
   availableFrom?: string;
   notes?: string;
   sourceUrl?: string;
+  images?: string[];
   favorite: boolean;
   demo: boolean;
 };
